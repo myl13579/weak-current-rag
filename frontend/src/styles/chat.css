@@ -1,0 +1,237 @@
+/* =============================================
+   聊天页面样式
+   ============================================= */
+
+.chat-container {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.chat-card {
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+}
+
+/* =============================================
+   消息列表
+   ============================================= */
+
+.messages-container {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-md) var(--space-lg);
+}
+
+.message-item {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+  animation: fadeInUp 0.3s ease-out;
+}
+
+/* =============================================
+   头像
+   ============================================= */
+
+.avatar-col {
+  flex-shrink: 0;
+}
+
+.avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+
+.user-avatar {
+  background: var(--primary);
+  color: #fff;
+}
+
+.assistant-avatar {
+  background: #f0f0f0;
+  color: var(--text-secondary);
+}
+
+/* =============================================
+   气泡
+   ============================================= */
+
+.bubble {
+  max-width: 75%;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.bubble-user {
+  background: var(--bg-bubble-user);
+  color: #fff;
+  border-bottom-right-radius: var(--radius-sm);
+  box-shadow: var(--shadow-bubble);
+}
+
+.bubble-assistant {
+  background: var(--bg-bubble-assistant);
+  color: var(--text-primary);
+  border-bottom-left-radius: var(--radius-sm);
+  box-shadow: var(--shadow-bubble);
+}
+
+/* =============================================
+   引用标签
+   ============================================= */
+
+.references-bar {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-light);
+}
+
+.ref-tag {
+  font-size: 11px;
+  margin-top: 2px;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+
+.bubble-user .ref-tag {
+  background: rgba(255,255,255,0.15);
+  color: #fff;
+  border: none;
+}
+
+/* =============================================
+   "思考中" 动画
+   ============================================= */
+
+.thinking-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.thinking-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  opacity: 0.4;
+  animation: dotPulse 1.4s ease-in-out infinite;
+}
+
+.thinking-dots span:nth-child(1) { animation-delay: 0s; }
+.thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes dotPulse {
+  0%, 80%, 100% { opacity: 0.4; transform: scale(0.8); }
+  40% { opacity: 1; transform: scale(1.2); }
+}
+
+/* =============================================
+   空状态
+   ============================================= */
+
+.empty-state {
+  text-align: center;
+  padding: 60px 20px;
+}
+
+.empty-state h2 {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.empty-state p {
+  color: var(--text-secondary);
+  margin-bottom: 20px;
+}
+
+.suggestion-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 600px;
+  margin: 0 auto;
+}
+
+.suggestion-chip {
+  cursor: pointer;
+  padding: 4px 12px;
+  border-radius: 20px;
+  font-size: 13px;
+  transition: all var(--transition-fast);
+  border: 1px solid var(--border-light);
+  user-select: none;
+}
+
+.suggestion-chip:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--primary-bg);
+}
+
+/* =============================================
+   输入区域
+   ============================================= */
+
+.input-area {
+  padding: var(--space-md) var(--space-lg);
+  border-top: 1px solid var(--border-light);
+  background: #fff;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+.input-wrapper {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.chat-textarea {
+  flex: 1;
+  border-radius: var(--radius-md);
+  resize: none;
+}
+
+.send-btn {
+  height: auto;
+  border-radius: var(--radius-md);
+  min-width: 80px;
+}
+
+/* =============================================
+   响应式
+   ============================================= */
+
+@media (max-width: 768px) {
+  .bubble {
+    max-width: 88%;
+  }
+
+  .messages-container {
+    padding: var(--space-sm) var(--space-md);
+  }
+
+  .input-area {
+    padding: var(--space-sm) var(--space-md);
+  }
+
+  .suggestion-chips {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .empty-state {
+    padding: 40px 16px;
+  }
+}

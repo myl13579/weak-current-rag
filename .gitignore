@@ -1,0 +1,13 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.env
+uploads/
+backend/*.egg-info/
+.venv/
+*.log
+.DS_Store
+.workbuddy/
+.vscode/
+.idea/

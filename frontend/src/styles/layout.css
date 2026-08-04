@@ -1,0 +1,76 @@
+/* =============================================
+   布局样式 & 响应式
+   ============================================= */
+
+/* 桌面端侧边栏 */
+.desktop-sider {
+  display: block;
+}
+
+/* 移动端顶部栏（默认隐藏） */
+.mobile-header {
+  display: none;
+  align-items: center;
+  padding: 8px 16px;
+  background: #fff;
+  border-bottom: 1px solid var(--border-light);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  gap: 12px;
+}
+
+.sidebar-header {
+  padding: 20px 16px 12px;
+  font-size: 18px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--primary);
+  border-bottom: 1px solid var(--border-light);
+  margin-bottom: 4px;
+}
+
+/* =============================================
+   响应式：≤ 768px 移动端
+   ============================================= */
+
+@media (max-width: 768px) {
+  .desktop-sider {
+    display: none !important;
+  }
+
+  .mobile-header {
+    display: flex;
+  }
+
+  .ant-layout-content {
+    padding: 12px !important;
+  }
+}
+
+/* =============================================
+   响应式：≥ 769px 桌面端
+   ============================================= */
+
+@media (min-width: 769px) {
+  .mobile-header {
+    display: none !important;
+  }
+}
+
+/* =============================================
+   历史记录页面
+   ============================================= */
+
+.history-container {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+/* =============================================
+   Ant Design 卡片圆角覆盖
+   ============================================= */
+
+.ant-card {
+  border-radius: var(--radius-md) !important;
+}

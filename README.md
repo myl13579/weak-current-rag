@@ -1,0 +1,187 @@
+# WeakCurrent RAG — 弱电智能问答系统
+
+基于 RAG（Retrieval-Augmented Generation）的弱电领域智能问答系统，支持综合布线、安防监控、楼宇自控等弱电子领域的知识检索与问答。
+
+[![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-green.svg)](https://fastapi.tiangolo.com/)
+[![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16+pgvector-336791.svg)](https://www.postgresql.org/)
+[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+## 架构概览
+
+```
+用户提问
+  │
+  ▼
+┌─────────────────┐
+│ 1. 意图分类      │  LLM Function Calling → 角色 + 意图 + 置信度
+└────────┬────────┘
+         ▼
+┌─────────────────┐
+│ 2. 知识路由      │  按意图选择检索策略（向量/关键词/混合）
+└────────┬────────┘
+         ▼
+┌─────────────────┐
+│ 3. 混合检索      │  向量语义 + 关键词精确 → RRF 融合
+└────────┬────────┘
+         ▼
+┌─────────────────┐
+│ 4. 重排序        │  Cohere Cross-Encoder 精排（可选）
+└────────┬────────┘
+         ▼
+┌─────────────────┐
+│ 5. 联网兜底      │  平均分 < 阈值 → Bing 搜索
+└────────┬────────┘
+         ▼
+┌─────────────────┐
+│ 6. 回答生成      │  角色化 Prompt → DeepSeek/Claude → 流式 SSE
+└────────┬────────┘
+         ▼
+┌─────────────────┐
+│ 7. 引用打标      │  来源、分数、文件 → 前端展示
+└─────────────────┘
+```
+
+## 核心特性
+
+- **意图驱动路由**：根据用户问题意图（查询/对比/操作/澄清）自动切换检索策略
+- **混合检索**：向量语义搜索 + 关键词精确搜索，RRF 融合排序
+- **本地 Embedding**：BAAI/bge-small-zh-v1.5，无需 GPU，无需 API Key
+- **角色化响应**：普通用户/工程师/设计师/管理者四种角色，不同回答风格
+- **联网兜底**：知识库无法覆盖时自动 Bing 搜索
+- **流式输出**：SSE 实时逐字显示
+- **多种分块策略**：按章节/段落/固定 Token，适配规范文档和技术方案
+- **容器化部署**：Docker Compose 一键启动全部服务
+
+## 技术栈
+
+| 层级 | 技术 |
+|------|------|
+| 后端框架 | FastAPI (Python 3.11+) |
+| 前端框架 | React 18 + TypeScript + Ant Design 5 |
+| 状态管理 | Zustand |
+| 构建工具 | Vite 5 |
+| 向量数据库 | PostgreSQL 16 + pgvector (IVFFlat) |
+| 对象存储 | MinIO (S3 兼容) |
+| LLM | DeepSeek (deepseek-chat)，支持 Claude 备选 |
+| Embedding | BAAI/bge-small-zh-v1.5 (本地，512 维) |
+| 重排序 | Cohere rerank-multilingual-v3.0 (可选) |
+| 文档解析 | PyMuPDF (PDF) + python-docx (Word) |
+
+## 快速开始
+
+### 前置要求
+
+- Docker & Docker Compose
+- DeepSeek API Key（[获取地址](https://platform.deepseek.com/)）
+
+### 一键启动
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/your-username/weak-current-rag.git
+cd weak-current-rag
+
+# 2. 配置环境变量
+cp backend/.env.example backend/.env
+# 编辑 backend/.env，填入 DEEPSEEK_API_KEY
+
+# 3. 启动全部服务
+docker-compose up -d
+
+# 4. 访问
+# 前端: http://localhost:5173
+# API 文档: http://localhost:8000/docs
+```
+
+### 添加知识库文档
+
+1. 打开前端 → 知识库管理
+2. 上传弱电相关文档（支持 PDF / Word / TXT / Markdown）
+3. 选择分块策略后系统自动解析、向量化、入库
+
+## 项目结构
+
+```
+weak-current-rag/
+├── docker-compose.yml
+├── start.sh / start.ps1
+├── docs/                        # 示例文档
+│   ├── 01-综合布线系统基础知识.md
+│   ├── 01-综合布线系统技术规范.pdf
+│   ├── 02-智能弱电系统工程设计规范.md
+│   └── 03-安防监控系统施工技术交底.docx
+├── backend/
+│   ├── app/
+│   │   ├── main.py              # FastAPI 入口
+│   │   ├── config/settings.py   # 全局配置
+│   │   ├── api/                 # chat.py, knowledge.py
+│   │   ├── core/                # orchestrator, intent_classifier, knowledge_router, retriever_agent, response_builder
+│   │   ├── services/            # embedding, llm_service, storage
+│   │   ├── tools/               # doc_parser, vector_search, keyword_search, hybrid_search, reranker, web_search
+│   │   ├── models/schemas.py    # 数据模型
+│   │   └── middleware/auth.py   # JWT 认证
+│   ├── .env.example
+│   ├── pyproject.toml
+│   └── Dockerfile
+└── frontend/
+    ├── src/
+    │   ├── pages/               # ChatPage, KnowledgePage, HistoryPage
+    │   ├── hooks/               # useChat, useChatStream
+    │   ├── api/client.ts        # API 请求封装
+    │   └── store/chatStore.ts   # 状态管理
+    └── Dockerfile
+```
+
+## API 接口
+
+| 端点 | 方法 | 说明 |
+|------|------|------|
+| `/api/chat/ask` | POST | 非流式问答 |
+| `/api/chat/stream` | GET | SSE 流式问答 |
+| `/api/knowledge/upload` | POST | 上传文档 |
+| `/api/knowledge/documents` | GET | 文档列表 |
+| `/api/knowledge/documents/{id}` | DELETE | 删除文档 |
+| `/api/health` | GET | 健康检查 |
+
+## 配置说明
+
+所有配置通过环境变量管理，详见 `backend/.env.example`：
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `LLM_PROVIDER` | LLM 提供商 | `deepseek` |
+| `DEEPSEEK_API_KEY` | DeepSeek API Key | 必填 |
+| `EMBEDDING_PROVIDER` | Embedding 方式 | `local`（无需 API Key） |
+| `WEB_SEARCH_PROVIDER` | 联网搜索方式 | `direct`（免费） |
+| `CHUNK_SIZE` | 分块大小 | `1024` |
+| `TOP_K` | 检索返回数 | `5` |
+| `DROP_THRESHOLD` | 联网兜底阈值 | `0.35` |
+
+## 已知问题 & 改进路线图
+
+### 高优先级
+
+- [ ] **中文分词**：当前关键词检索使用 PostgreSQL `to_tsvector('simple')`，中文分词不生效。计划引入 `pg_jieba` 或 jieba 分词
+- [ ] **评估体系**：缺乏 RAGAS 等评估框架，无法量化检索/生成质量
+- [ ] **对话记忆**：chat_sessions 表已建但未接入，每次问答无上下文
+- [ ] **IVFFlat → HNSW**：向量索引升级，提升大规模数据的检索精度和速度
+
+### 中优先级
+
+- [ ] **查询改写**：HyDE / Multi-Query 提升模糊查询的召回率
+- [ ] **本地重排序**：bge-reranker-v2-m3 作为 Cohere 的免费 fallback
+- [ ] **语义分块**：基于 embedding 相似度的智能切分
+- [ ] **用户反馈**：点赞/点踩 + 隐式反馈采集
+
+### 低优先级
+
+- [ ] **缓存层**：Embedding 缓存 + 语义缓存 (GPTCache)
+- [ ] **Prompt 优化**：Few-shot + Chain-of-Thought
+- [ ] **A/B 测试框架**：检索策略效果对比
+- [ ] **可观测性**：结构化日志 + 监控指标
+
+## License
+
+MIT License
