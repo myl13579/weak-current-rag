@@ -80,7 +80,7 @@
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/your-username/weak-current-rag.git
+git clone https://github.com/myl13579/weak-current-rag
 cd weak-current-rag
 
 # 2. 配置环境变量
