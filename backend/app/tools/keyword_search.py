@@ -20,6 +20,29 @@ from app.tools.base import BaseTool
 # SQLite 侧 AND 语义下，返回文档必然命中全部检索词，故覆盖率恒为 1
 _SQLITE_MATCH_SCORE = 1.0
 
+# H5 修复：tsquery 元字符转义表。这些字符在 to_tsquery 中是操作符/语法符号，
+# 若不转义会被解析为逻辑操作（如 `!` 取反、`|` 或），导致语法错误或逻辑注入。
+_TSQUERY_SPECIAL = str.maketrans(
+    {
+        "\\": "\\\\",
+        "'": "\\'",
+        "&": "\\&",
+        "|": "\\|",
+        "!": "\\!",
+        "(": "\\(",
+        ")": "\\)",
+        ":": "\\:",
+        "*": "\\*",
+        "<": "\\<",
+        ">": "\\>",
+    }
+)
+
+
+def _escape_tsquery(term: str) -> str:
+    """将单个检索词转义为安全的 tsquery 词素。"""
+    return term.translate(_TSQUERY_SPECIAL)
+
 
 class KeywordSearchTool(BaseTool):
     name = "keyword_search"
@@ -38,7 +61,8 @@ class KeywordSearchTool(BaseTool):
             return ToolResult(success=False, data=[], error=str(exc))
 
     def _search_postgres(self, terms: list[str], top_k: int) -> ToolResult:
-        tsquery = " & ".join(terms)
+        # H5：逐词转义后再用 `&` 连接，防止 tsquery 语法注入
+        tsquery = " & ".join(_escape_tsquery(t) for t in terms)
         session = db.get_session()
         try:
             rows = session.execute(

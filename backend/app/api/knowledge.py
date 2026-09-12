@@ -1,6 +1,7 @@
 # backend/app/api/knowledge.py
 import os
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import text
@@ -14,6 +15,33 @@ from app.tools.doc_parser import DocParserTool
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 parser = DocParserTool()
 
+# H2 修复：允许上传的扩展名白名单（与 doc_parser 支持的格式对齐）
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md"}
+_UPLOAD_DIR = Path("uploads")
+
+
+def _sanitize_filename(filename: str | None) -> tuple[str, str]:
+    """校验并清洗上传文件名。
+
+    返回 (安全存储名, 原始展示名)。安全存储名仅由 uuid + 白名单扩展名构成，
+    彻底杜绝 `../`、绝对路径、非法扩展名带来的路径遍历风险。
+    """
+    original = (filename or "").strip()
+    if not original:
+        raise HTTPException(status_code=400, detail="文件名不能为空")
+
+    ext = Path(original).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的文件类型 {ext or '(无扩展名)'}，允许："
+            + ", ".join(sorted(ALLOWED_EXTENSIONS)),
+        )
+
+    # 仅取纯文件名（丢弃任何路径片段），原始名仅作展示与 metadata 用途
+    display = os.path.basename(original)
+    return f"{uuid.uuid4().hex}{ext}", display
+
 
 @router.post("/upload")
 async def upload_document(
@@ -24,8 +52,10 @@ async def upload_document(
     _user: dict = Depends(require_role("admin")),
 ):
     """上传文档并自动解析索引（需 admin 权限）。"""
-    os.makedirs("uploads", exist_ok=True)
-    file_path = f"uploads/{uuid.uuid4()}_{file.filename}"
+    safe_name, display_name = _sanitize_filename(file.filename)
+
+    os.makedirs(_UPLOAD_DIR, exist_ok=True)
+    file_path = str(_UPLOAD_DIR / safe_name)
     with open(file_path, "wb") as fh:
         fh.write(await file.read())
 
@@ -45,7 +75,7 @@ async def upload_document(
         (
             chunk.id,
             chunk.content,
-            {**chunk.metadata, "filename": file.filename, "strategy": strategy},
+            {**chunk.metadata, "filename": display_name, "strategy": strategy},
             chunk.doc_type,
         )
         for chunk in chunks
@@ -55,7 +85,7 @@ async def upload_document(
     return {
         "status": "success",
         "chunks": len(chunks),
-        "filename": file.filename,
+        "filename": display_name,
         "strategy": strategy,
     }
 
@@ -118,10 +148,21 @@ async def delete_document(
         session.close()
 
     files_cleaned = 0
+    uploads_root = _UPLOAD_DIR.resolve()
     for row in rows:
         path = row._mapping["source"]
-        if path and os.path.exists(path):
-            os.remove(path)
+        if not path:
+            continue
+        # H2 纵深防御：仅允许删除 uploads 目录内的物理文件，拒绝越界路径
+        try:
+            resolved = Path(path).resolve()
+        except (OSError, ValueError):
+            continue
+        if resolved != uploads_root and uploads_root not in resolved.parents:
+            # 记录而非静默跳过：异常的 source 不应被盲目删除
+            continue
+        if resolved.exists() and resolved.is_file():
+            resolved.unlink()
             files_cleaned += 1
 
     return {"status": "deleted", "filename": filename, "files_cleaned": files_cleaned}

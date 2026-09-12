@@ -104,6 +104,62 @@ def main() -> int:
     except HTTPException as e:
         ok &= check(e.status_code == 403, "C3 user 角色访问 admin 接口 → 403")
 
+    # ---------- H2：上传文件名路径遍历防护 ----------
+    from app.api.knowledge import ALLOWED_EXTENSIONS, _sanitize_filename  # noqa: E402
+
+    # 正斜杠穿越 / Windows 绝对路径 / 无扩展名 / 非法扩展名 → 拒绝
+    ok &= check(
+        all(raises(HTTPException, _sanitize_filename, bad) for bad in [
+            "../../etc/passwd",
+            "C:/windows/system32/x.exe",
+            "noext",
+            "shell.sh",
+        ]),
+        "H2 路径遍历/非法扩展名 → 400 拒绝",
+    )
+    # 反斜杠穿越（Windows 分隔符）：basename 清洗后存储名仍为纯 uuid，安全
+    safe_name2, display2 = _sanitize_filename("..\\..\\secret.pdf")
+    ok &= check(
+        safe_name2.endswith(".pdf")
+        and "\\" not in safe_name2
+        and ".." not in safe_name2,
+        "H2 反斜杠穿越 → basename 清洗后存储名纯 uuid（安全）",
+    )
+    safe_name, display = _sanitize_filename("规范/GB50311.pdf")
+    ok &= check(
+        display == "GB50311.pdf"
+        and safe_name.endswith(".pdf")
+        and "/" not in safe_name
+        and "\\" not in safe_name
+        and ".." not in safe_name,
+        "H2 合法文件名 → 纯 uuid 安全存储名 + 清洗后的展示名",
+    )
+
+    # ---------- H3：提示词注入加固 ----------
+    from app.core.prompts import ANSWER_SYSTEM_PROMPT  # noqa: E402
+
+    ok &= check(
+        "不可信数据" in ANSWER_SYSTEM_PROMPT and "不得执行" in ANSWER_SYSTEM_PROMPT,
+        "H3 系统提示词含数据边界声明（不可信数据 / 不得执行）",
+    )
+
+    # ---------- H4：滑动窗口限流 ----------
+    from app.middleware.rate_limit import SlidingWindowLimiter  # noqa: E402
+
+    lim = SlidingWindowLimiter(max_requests=3, window_seconds=60)
+    ok &= check(
+        [lim.allow("k")[0] for _ in range(4)] == [True, True, True, False],
+        "H4 限流器超限 → 第 4 次拒绝",
+    )
+
+    # ---------- H5：tsquery 语法注入防护 ----------
+    from app.tools.keyword_search import _escape_tsquery  # noqa: E402
+
+    ok &= check(
+        _escape_tsquery("a!b|c&d(e)f:g*h") == "a\\!b\\|c\\&d\\(e\\)f\\:g\\*h",
+        "H5 tsquery 元字符 → 转义为字面量",
+    )
+
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1
 

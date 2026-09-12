@@ -8,6 +8,7 @@ from app.api.knowledge import router as knowledge_router
 from app.api.sessions import router as sessions_router
 from app.api.user import router as user_router
 from app.api.ws import router as ws_router
+from app.middleware.rate_limit import rate_limit_middleware
 
 app = FastAPI(
     title=settings.app_name,
@@ -37,10 +38,17 @@ async def security_headers(request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; connect-src 'self' ws: wss:"
     )
     return response
+
+
+@app.middleware("http")
+async def apply_rate_limit(request, call_next):
+    """H4：敏感路径限流（需置于鉴权之前，独立于业务中间件）。"""
+    return await rate_limit_middleware(request, call_next)
 
 
 @app.get("/api/health")

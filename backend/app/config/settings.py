@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
 
+    # 限流（H4）：内存滑动窗口，登录用户/IP 双维度
+    rate_limit_enabled: bool = True
+    rate_limit_requests: int = 20
+    rate_limit_window_seconds: int = 60
+
     # RAG
     chunk_size: int = 1024
     chunk_overlap: int = 128

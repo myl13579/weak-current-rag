@@ -4,6 +4,7 @@ import {
   SendOutlined, UserOutlined, RobotOutlined, DeleteOutlined,
 } from '@ant-design/icons';
 import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 import { useChatStream } from '../hooks/useChatStream';
 import type { UserRole } from '../types';
 
@@ -17,11 +18,13 @@ const roleOptions: { value: UserRole; label: string; emoji: string }[] = [
   { value: 'manager', label: '项目管理', emoji: '📊' },
 ];
 
-/** 将 Markdown 渲染为 HTML（缓存） */
+/** 将 Markdown 渲染为 HTML，并做 XSS 消毒（H1 修复：防存储型 XSS） */
 function renderMarkdown(text: string): string {
   if (!text) return '';
   try {
-    return marked.parse(text, { breaks: true }) as string;
+    const raw = marked.parse(text, { breaks: true }) as string;
+    // DOMPurify 默认白名单：剥离 <script>/onerror 等事件属性与危险标签
+    return DOMPurify.sanitize(raw);
   } catch {
     return text;
   }
