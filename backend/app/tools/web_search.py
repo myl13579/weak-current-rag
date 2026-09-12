@@ -1,9 +1,13 @@
 # backend/app/tools/web_search.py
 import asyncio
+import logging
+
 import httpx
 from app.tools.base import BaseTool
 from app.models.schemas import Document, ToolResult
 from app.config.settings import settings
+
+logger = logging.getLogger(__name__)
 
 
 class WebSearchTool(BaseTool):
@@ -19,8 +23,10 @@ class WebSearchTool(BaseTool):
                 return await self._bing_search(query, top_k)
             else:  # direct / default — Bing 直接搜索
                 return await self._direct_search(query, top_k)
-        except Exception as e:
-            return ToolResult(success=False, data=[], error=str(e))
+        except Exception:  # noqa: BLE001
+            # M2：内部细节仅入日志，对外返回通用错误
+            logger.exception("联网搜索失败 query=%r", query)
+            return ToolResult(success=False, data=[], error="联网搜索暂不可用，请稍后重试")
 
     async def _direct_search(self, query: str, top_k: int) -> ToolResult:
         """使用 Bing 直接搜索（免费，无需 API Key，国内可用）"""

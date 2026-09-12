@@ -18,6 +18,8 @@ parser = DocParserTool()
 # H2 修复：允许上传的扩展名白名单（与 doc_parser 支持的格式对齐）
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md"}
 _UPLOAD_DIR = Path("uploads")
+# M4 修复：单文件大小上限，防止超大文件拖垮解析/向量化（DoS）
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 def _sanitize_filename(filename: str | None) -> tuple[str, str]:
@@ -54,10 +56,17 @@ async def upload_document(
     """上传文档并自动解析索引（需 admin 权限）。"""
     safe_name, display_name = _sanitize_filename(file.filename)
 
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"文件大小超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限",
+        )
+
     os.makedirs(_UPLOAD_DIR, exist_ok=True)
     file_path = str(_UPLOAD_DIR / safe_name)
     with open(file_path, "wb") as fh:
-        fh.write(await file.read())
+        fh.write(content)
 
     parse_result = await parser.execute(
         file_path,
@@ -71,11 +80,18 @@ async def upload_document(
     chunks = parse_result.data
     embeddings = await embedding_service.embed_texts([chunk.content for chunk in chunks])
 
+    # M4 修复：记录上传者（管理员审核闸门 + 溯源），来源标记便于投毒追溯
+    uploaded_by = str(_user.get("sub") or "")
     tuples = [
         (
             chunk.id,
             chunk.content,
-            {**chunk.metadata, "filename": display_name, "strategy": strategy},
+            {
+                **chunk.metadata,
+                "filename": display_name,
+                "strategy": strategy,
+                "uploaded_by": uploaded_by,
+            },
             chunk.doc_type,
         )
         for chunk in chunks

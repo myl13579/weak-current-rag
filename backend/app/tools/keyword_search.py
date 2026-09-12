@@ -9,6 +9,7 @@
 「中文分词」待办；该路召回通常由向量语义检索补齐。
 """
 import json
+import logging
 
 from sqlalchemy import text
 
@@ -16,6 +17,8 @@ from app.config.settings import settings
 from app.models.schemas import Document, ToolResult
 from app.services.storage import db
 from app.tools.base import BaseTool
+
+logger = logging.getLogger(__name__)
 
 # SQLite 侧 AND 语义下，返回文档必然命中全部检索词，故覆盖率恒为 1
 _SQLITE_MATCH_SCORE = 1.0
@@ -57,8 +60,10 @@ class KeywordSearchTool(BaseTool):
             if settings.db_backend == "postgres":
                 return self._search_postgres(terms, top_k)
             return self._search_sqlite(terms, top_k)
-        except Exception as exc:  # noqa: BLE001
-            return ToolResult(success=False, data=[], error=str(exc))
+        except Exception:  # noqa: BLE001
+            # M2：内部细节仅入日志，对外返回通用错误
+            logger.exception("关键词检索失败 query=%r", query)
+            return ToolResult(success=False, data=[], error="检索服务暂不可用，请稍后重试")
 
     def _search_postgres(self, terms: list[str], top_k: int) -> ToolResult:
         # H5：逐词转义后再用 `&` 连接，防止 tsquery 语法注入

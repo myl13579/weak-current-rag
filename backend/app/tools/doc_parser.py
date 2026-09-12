@@ -1,8 +1,11 @@
 # backend/app/tools/doc_parser.py
+import logging
 import os
 import uuid
 from app.tools.base import BaseTool
 from app.models.schemas import Document, ToolResult
+
+logger = logging.getLogger(__name__)
 
 
 class DocParserTool(BaseTool):
@@ -15,7 +18,7 @@ class DocParserTool(BaseTool):
             ext = os.path.splitext(file_path)[1].lower()
             raw_text = self._extract_text(file_path, ext)
             if not raw_text.strip():
-                return ToolResult(success=False, data=[], error="No text extracted from file")
+                return ToolResult(success=False, data=[], error="未从文件中提取到文字")
             chunks = self._chunk_text(raw_text, chunk_strategy, chunk_size, chunk_overlap)
             doc_id_prefix = uuid.uuid4().hex[:12]
             docs = [
@@ -28,8 +31,10 @@ class DocParserTool(BaseTool):
                 for i, chunk in enumerate(chunks) if chunk.strip()
             ]
             return ToolResult(success=True, data=docs)
-        except Exception as e:
-            return ToolResult(success=False, data=[], error=str(e))
+        except Exception:  # noqa: BLE001
+            # M2：内部细节（文件路径/解析堆栈）仅入日志，对外返回通用错误
+            logger.exception("文档解析失败 file=%r", file_path)
+            return ToolResult(success=False, data=[], error="文档解析失败，请检查文件格式")
 
     def _extract_text(self, file_path: str, ext: str) -> str:
         if ext == ".pdf":

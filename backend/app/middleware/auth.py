@@ -40,7 +40,10 @@ def verify_password(password: str, hashed: str) -> bool:
 
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
-    """签发 JWT。调用方应携带 sub 与 role 声明。"""
+    """签发 JWT。调用方必须携带非空 sub 声明（M7 修复：强制主体绑定）。"""
+    subject = str(data.get("sub") or "").strip()
+    if not subject:
+        raise ValueError("JWT 签发必须包含非空 sub 声明")
     to_encode = data.copy()
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=settings.access_token_expire_minutes)
@@ -51,7 +54,7 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
 
 def _decode(credentials: HTTPAuthorizationCredentials) -> dict:
     try:
-        return jwt.decode(
+        payload = jwt.decode(
             credentials.credentials,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
@@ -62,6 +65,14 @@ def _decode(credentials: HTTPAuthorizationCredentials) -> dict:
             detail="Invalid or expired token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    # M7 修复：强制断言主体声明存在，令牌与用户弱绑定的缺陷
+    if not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: missing subject",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return payload
 
 
 def verify_token(

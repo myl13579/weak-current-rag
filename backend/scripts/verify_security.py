@@ -160,6 +160,69 @@ def main() -> int:
         "H5 tsquery 元字符 → 转义为字面量",
     )
 
+    # ---------- M2：错误信息脱敏 ----------
+    import asyncio  # noqa: E402
+
+    from app.tools.doc_parser import DocParserTool  # noqa: E402
+
+    r = asyncio.run(DocParserTool().execute("/nonexistent/path/x.pdf"))
+    ok &= check(
+        r.success is False
+        and "/nonexistent" not in (r.error or "")
+        and "path" not in (r.error or "").lower(),
+        "M2 异常不泄露内部路径（返回通用错误）",
+    )
+
+    # ---------- M4：知识库投毒缓解 ----------
+    from app.api.knowledge import MAX_UPLOAD_BYTES  # noqa: E402
+
+    ok &= check(
+        MAX_UPLOAD_BYTES > 0,
+        "M4 上传大小上限已配置（防超大文件 DoS）",
+    )
+
+    # ---------- M5：密钥日志脱敏 ----------
+    import logging as _logging  # noqa: E402
+
+    from app.config.logging import _RedactionFilter  # noqa: E402
+
+    rec = _logging.LogRecord(
+        "test", _logging.WARNING, __file__, 1,
+        "req headers={'Authorization': 'Bearer sk-abc123xyz', 'x-api-key': 'secret-key'}",
+        (), None,
+    )
+    _RedactionFilter().filter(rec)
+    ok &= check(
+        "sk-abc123xyz" not in rec.getMessage()
+        and "secret-key" not in rec.getMessage()
+        and "[REDACTED]" in rec.getMessage(),
+        "M5 日志 filter 脱敏 Bearer / x-api-key",
+    )
+
+    # ---------- M7：JWT 声明校验 ----------
+    from datetime import datetime, timedelta, timezone  # noqa: E402
+
+    from jose import jwt as _jose_jwt  # noqa: E402
+
+    from app.config.settings import settings  # noqa: E402
+
+    ok &= check(
+        raises(ValueError, create_access_token, {"role": "admin"}),
+        "M7 无 sub 签发 JWT → 拒绝",
+    )
+    # 构造无 sub 的合法签名 token（绕过 create_access_token 的检查，验证 _decode 兜底）
+    no_sub_token = _jose_jwt.encode(
+        {"role": "admin", "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    bad_cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=no_sub_token)
+    try:
+        verify_token(bad_cred)
+        ok &= check(False, "M7 无 sub token → 401 拒绝")
+    except HTTPException as e:
+        ok &= check(e.status_code == 401, "M7 无 sub token → 401 拒绝")
+
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1
 
