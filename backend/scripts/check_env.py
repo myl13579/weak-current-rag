@@ -47,15 +47,45 @@ def check_modules() -> bool:
 
 
 def check_dialect() -> bool:
-    """验证 SQLAlchemy 能解析 postgresql:// —— 即驱动确实可用。"""
+    """验证 SQLAlchemy 能解析当前配置的连接串（即驱动确实可用）。"""
     from sqlalchemy import create_engine
 
+    from app.config.settings import settings
+
     try:
-        create_engine("postgresql://user:pass@localhost:5432/db")
-        print("PASS  SQLAlchemy 可解析 postgresql:// 方言")
+        create_engine(settings.sqlalchemy_url)
+        print(f"PASS  SQLAlchemy 可解析 {settings.db_backend} 方言")
         return True
     except Exception as exc:  # noqa: BLE001
         print(f"FAIL  SQLAlchemy 方言解析失败 -> {type(exc).__name__}: {exc}")
+        return False
+
+
+def check_local_db() -> bool:
+    """零依赖模式：SQLite 可直接建库建表。"""
+    from app.config.settings import settings
+    from app.services.storage import db
+
+    try:
+        db.ensure_tables()
+        print(f"PASS  SQLite 可用并已建表 ({settings.sqlite_path})")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL  SQLite 初始化失败 -> {type(exc).__name__}: {exc}")
+        return False
+
+
+def check_local_storage() -> bool:
+    """零依赖模式：本地对象存储目录可写。"""
+    from app.config.settings import settings
+
+    try:
+        path = Path(settings.local_storage_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        print(f"PASS  本地对象存储可写 ({path})")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL  本地对象存储不可写 -> {type(exc).__name__}: {exc}")
         return False
 
 
@@ -96,13 +126,25 @@ def main() -> int:
     ok &= check_dialect()
     ok &= check_embedding()
 
-    parsed = urlparse(settings.database_url)
-    ok &= check_tcp(parsed.hostname or "localhost", parsed.port or 5432, "PostgreSQL")
+    if settings.db_backend == "sqlite":
+        ok &= check_local_db()
+    else:
+        parsed = urlparse(settings.database_url)
+        ok &= check_tcp(
+            parsed.hostname or "localhost", parsed.port or 5432, "PostgreSQL"
+        )
 
-    host, _, port = settings.minio_endpoint.partition(":")
-    ok &= check_tcp(host or "localhost", int(port or 9000), "MinIO")
+    if settings.storage_backend == "local":
+        ok &= check_local_storage()
+    else:
+        host, _, port = settings.minio_endpoint.partition(":")
+        ok &= check_tcp(host or "localhost", int(port or 9000), "MinIO")
 
     print("\n结果:", "环境就绪" if ok else "环境未就绪（见上方 FAIL 项）")
+    print(
+        f"当前模式: DB={settings.db_backend} / Storage={settings.storage_backend} "
+        f"（零依赖模式无需启动任何外部服务）"
+    )
     return 0 if ok else 1
 
 

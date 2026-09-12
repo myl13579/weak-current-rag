@@ -1,7 +1,24 @@
 # backend/app/tools/keyword_search.py
-from app.tools.base import BaseTool
+"""关键词精准检索（规范编号、设备型号等）。
+
+方言差异：
+- PostgreSQL：`to_tsvector/to_tsquery` + `ts_rank` 打分。
+- SQLite：无全文引擎依赖，改用 `LIKE` 多词 AND 匹配，按命中词覆盖率打分。
+
+已知限制（双方言共有）：中文未分词，长中文句子命中率低 —— 见 README 的
+「中文分词」待办；该路召回通常由向量语义检索补齐。
+"""
+import json
+
+from sqlalchemy import text
+
+from app.config.settings import settings
 from app.models.schemas import Document, ToolResult
 from app.services.storage import db
+from app.tools.base import BaseTool
+
+# SQLite 侧 AND 语义下，返回文档必然命中全部检索词，故覆盖率恒为 1
+_SQLITE_MATCH_SCORE = 1.0
 
 
 class KeywordSearchTool(BaseTool):
@@ -9,34 +26,87 @@ class KeywordSearchTool(BaseTool):
     description = "关键词精准检索，用于规范编号、设备型号等精确匹配"
 
     async def execute(self, query: str, top_k: int = 5) -> ToolResult:
-        try:
-            session = db.get_session()
-            try:
-                from sqlalchemy import text
-                tsquery = " & ".join(query.strip().split())
-                rows = session.execute(
-                    text("""
-                        SELECT id, content, metadata, doc_type,
-                               ts_rank(to_tsvector('simple', content),
-                                       to_tsquery('simple', :tsquery)) as score
-                        FROM documents
-                        WHERE to_tsvector('simple', content) @@ to_tsquery('simple', :tsquery)
-                        ORDER BY score DESC
-                        LIMIT :top_k
-                    """),
-                    {"tsquery": tsquery, "top_k": top_k},
-                ).fetchall()
+        terms = [term for term in (query or "").strip().split() if term]
+        if not terms:
+            return ToolResult(success=True, data=[])
 
-                docs = [
-                    Document(
-                        id=row[0], content=row[1],
-                        metadata=dict(row[2]) if row[2] else {},
-                        doc_type=row[3], score=float(row[4]),
-                    )
-                    for row in rows if row[4] and float(row[4]) > 0.0
-                ]
-                return ToolResult(success=True, data=docs)
-            finally:
-                session.close()
-        except Exception as e:
-            return ToolResult(success=False, data=[], error=str(e))
+        try:
+            if settings.db_backend == "postgres":
+                return self._search_postgres(terms, top_k)
+            return self._search_sqlite(terms, top_k)
+        except Exception as exc:  # noqa: BLE001
+            return ToolResult(success=False, data=[], error=str(exc))
+
+    def _search_postgres(self, terms: list[str], top_k: int) -> ToolResult:
+        tsquery = " & ".join(terms)
+        session = db.get_session()
+        try:
+            rows = session.execute(
+                text("""
+                    SELECT id, content, metadata, doc_type,
+                           ts_rank(to_tsvector('simple', content),
+                                   to_tsquery('simple', :tsquery)) AS score
+                    FROM documents
+                    WHERE to_tsvector('simple', content) @@ to_tsquery('simple', :tsquery)
+                    ORDER BY score DESC
+                    LIMIT :top_k
+                """),
+                {"tsquery": tsquery, "top_k": top_k},
+            ).fetchall()
+        finally:
+            session.close()
+
+        docs = [
+            Document(
+                id=row._mapping["id"],
+                content=row._mapping["content"],
+                metadata=row._mapping["metadata"] or {},
+                doc_type=row._mapping["doc_type"],
+                score=float(row._mapping["score"] or 0.0),
+            )
+            for row in rows
+            if row._mapping["score"] and float(row._mapping["score"]) > 0.0
+        ]
+        return ToolResult(success=True, data=docs)
+
+    def _search_sqlite(self, terms: list[str], top_k: int) -> ToolResult:
+        # 每个词一个 LIKE 条件（AND 语义），参数绑定防注入
+        where = " AND ".join(f"content LIKE :t{i}" for i in range(len(terms)))
+        params = {f"t{i}": f"%{term}%" for i, term in enumerate(terms)}
+        params["top_k"] = top_k
+
+        session = db.get_session()
+        try:
+            rows = session.execute(
+                text(f"""
+                    SELECT id, content, metadata, doc_type
+                    FROM documents
+                    WHERE {where}
+                    LIMIT :top_k
+                """),
+                params,
+            ).fetchall()
+        finally:
+            session.close()
+
+        if not rows:
+            return ToolResult(success=True, data=[])
+
+        # SQLite 无相关性排序，统一给命中分（AND 语义下全部词均已命中）
+        docs = []
+        for row in rows:
+            m = row._mapping
+            try:
+                metadata = json.loads(m["metadata"]) if m["metadata"] else {}
+            except (TypeError, ValueError):
+                metadata = {}
+            docs.append(
+                Document(
+                    id=m["id"],
+                    content=m["content"],
+                    metadata=metadata,
+                    doc_type=m["doc_type"],
+                    score=_SQLITE_MATCH_SCORE,
+                )
+            )
+        return ToolResult(success=True, data=docs)

@@ -17,10 +17,18 @@ class Settings(BaseSettings):
     debug: bool = False
     environment: str = "development"  # development | production
 
-    # Database
+    # 数据库后端：sqlite（零依赖默认）| postgres
+    db_backend: str = "sqlite"
+    sqlite_path: str = "./data/rag.db"
+
+    # 数据库连接（仅 db_backend=postgres 时生效）
     database_url: str = "postgresql://user:password@localhost:5432/dbname"
 
-    # MinIO
+    # 对象存储后端：local（零依赖默认）| minio
+    storage_backend: str = "local"
+    local_storage_dir: str = "./data/blobs"
+
+    # MinIO（仅 storage_backend=minio 时生效）
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin123"
@@ -62,15 +70,25 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.environment.strip().lower() == "production"
 
+    @property
+    def sqlalchemy_url(self) -> str:
+        """按后端选择连接串；sqlite 时为本地文件（零外部依赖）。"""
+        if self.db_backend == "sqlite":
+            return f"sqlite:///{self.sqlite_path}"
+        return self.database_url
+
     @model_validator(mode="after")
     def _validate_security(self):
         """C1/C4：生产环境拒绝弱密钥与弱凭证；开发环境仅告警（不阻塞启动）。"""
         insecure: list[str] = []
         if self.jwt_secret_key == DEFAULT_JWT_SECRET or len(self.jwt_secret_key) < 32:
             insecure.append("JWT_SECRET_KEY 为默认值或长度不足 32 字符")
-        if "user:password@" in self.database_url:
+        if self.db_backend == "postgres" and "user:password@" in self.database_url:
             insecure.append("DATABASE_URL 仍为默认弱凭证")
-        if self.minio_secret_key in DEFAULT_MINIO_SECRETS:
+        if (
+            self.storage_backend == "minio"
+            and self.minio_secret_key in DEFAULT_MINIO_SECRETS
+        ):
             insecure.append("MINIO_SECRET_KEY 仍为默认弱凭证")
 
         if insecure:

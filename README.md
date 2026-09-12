@@ -62,8 +62,11 @@
 | 前端框架 | React 18 + TypeScript + Ant Design 5 |
 | 状态管理 | Zustand |
 | 构建工具 | Vite 5 |
-| 向量数据库 | PostgreSQL 16 + pgvector (IVFFlat) |
-| 对象存储 | MinIO (S3 兼容) |
+| 数据库 | SQLite（零依赖默认） / PostgreSQL 16（生产） |
+| 向量检索 | 应用层余弦相似度（SQLite） / pgvector IVFFlat（PostgreSQL） |
+| 对象存储 | 本地文件系统（零依赖默认） / MinIO S3 兼容（生产） |
+| 编排框架 | LangGraph（状态图编排）+ LangChain（LCEL、检索组件） |
+| 实时通信 | WebSocket（`/ws/chat`，wss 加密，心跳 + 指数退避重连） |
 | LLM | DeepSeek (deepseek-chat)，支持 Claude 备选 |
 | Embedding | BAAI/bge-small-zh-v1.5 (本地，512 维) |
 | 重排序 | Cohere rerank-multilingual-v3.0 (可选) |
@@ -71,29 +74,43 @@
 
 ## 快速开始
 
-### 前置要求
+### 方式一：本地零依赖启动（推荐，无需 Docker）
 
-- Docker & Docker Compose
-- DeepSeek API Key（[获取地址](https://platform.deepseek.com/)）
+前置要求：Python 3.11+、Node.js 18+、DEEPSEEK_API_KEY（仅问答生成需要；上传与检索不需要）
 
-### 一键启动
+```powershell
+# Windows 一键启动
+.\start.ps1
+```
 
 ```bash
-# 1. 克隆仓库
-git clone https://github.com/myl13579/weak-current-rag
-cd weak-current-rag
-
-# 2. 配置环境变量
-cp backend/.env.example backend/.env
-# 编辑 backend/.env，填入 DEEPSEEK_API_KEY
-
-# 3. 启动全部服务
-docker-compose up -d
-
-# 4. 访问
-# 前端: http://localhost:5173
-# API 文档: http://localhost:8000/docs
+# Linux / macOS 手动启动
+python -m venv backend/.venv && source backend/.venv/bin/activate
+pip install -e ./backend
+cd backend && python scripts/check_env.py      # 环境自检
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+cd ../frontend && npm install && npm run dev
 ```
+
+默认使用 **SQLite + 本地文件存储 + 应用层向量检索**（`DB_BACKEND=sqlite`、`STORAGE_BACKEND=local`），
+**无需 PostgreSQL / pgvector / MinIO**，clone 后即可运行。
+
+首次使用需创建管理员账号（注册接口只能创建普通用户）：
+
+```bash
+cd backend
+python scripts/create_admin.py --username admin --password "Your-Str0ng-Pass"
+```
+
+访问：前端 http://localhost:5173 ｜ API 文档 http://localhost:8000/docs
+
+### 方式二：容器化部署（PostgreSQL + pgvector + MinIO）
+
+```powershell
+.\start-docker.ps1
+```
+
+需先在 `backend/.env` 中设置 `DB_BACKEND=postgres`、`STORAGE_BACKEND=minio`。
 
 ### 添加知识库文档
 

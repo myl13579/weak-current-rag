@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 .env
 uploads/
+data/
+backend/data/
 backend/*.egg-info/
 .venv/
 *.log

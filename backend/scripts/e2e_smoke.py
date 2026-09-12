@@ -8,6 +8,7 @@
     python scripts/check_env.py     # 先确认环境就绪
     python scripts/e2e_smoke.py
 """
+import asyncio
 import sys
 import uuid
 from pathlib import Path
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
+from app.middleware.auth import create_access_token  # noqa: E402
 from app.services.storage import db  # noqa: E402
 
 
@@ -66,7 +68,9 @@ def main() -> int:
     resp = client.post(
         "/api/auth/login", json={"username": username, "password": password}
     )
-    ok &= check(resp.status_code == 200 and resp.json().get("token"), "登录成功")
+    ok &= check(
+        resp.status_code == 200 and bool(resp.json().get("token")), "登录成功"
+    )
 
     resp = client.post(
         "/api/auth/login", json={"username": username, "password": "wrong-pass"}
@@ -160,6 +164,53 @@ def main() -> int:
     ok &= check("register" in actions, "行为日志记录了 register")
     ok &= check("login_failed" in actions, "行为日志记录了 login_failed")
     ok &= check("delete_session" in actions, "行为日志记录了 delete_session")
+
+    # ---------- 9) RAG 核心链路：上传 → 向量化 → 检索 → 删除 ----------
+    admin_auth = {
+        "Authorization": f"Bearer {create_access_token({'sub': 'e2e_admin', 'role': 'admin'})}"
+    }
+    doc_text = (
+        "六类网线支持 250MHz 带宽，适用于千兆以太网。"
+        "综合布线系统设计应符合 GB50311 规范要求。"
+    )
+    resp = client.post(
+        "/api/knowledge/upload",
+        files={"file": ("e2e_weak_current.txt", doc_text.encode("utf-8"), "text/plain")},
+        data={"strategy": "paragraph"},
+        headers=admin_auth,
+    )
+    ok &= check(
+        resp.status_code == 200 and resp.json().get("chunks", 0) > 0,
+        "文档上传并切片入库",
+    )
+
+    resp = client.get("/api/knowledge/list")
+    filenames = [d["filename"] for d in resp.json().get("documents", [])]
+    ok &= check("e2e_weak_current.txt" in filenames, "文档出现在知识库列表")
+
+    from app.tools.keyword_search import KeywordSearchTool  # noqa: E402
+    from app.tools.vector_search import VectorSearchTool  # noqa: E402
+
+    vector_result = asyncio.run(
+        VectorSearchTool().execute("六类网线的带宽是多少", top_k=3)
+    )
+    ok &= check(
+        vector_result.success and len(vector_result.data) > 0, "向量检索命中"
+    )
+    if vector_result.data:
+        ok &= check("六类网线" in vector_result.data[0].content, "向量检索 top1 内容相关")
+
+    keyword_result = asyncio.run(KeywordSearchTool().execute("GB50311", top_k=3))
+    ok &= check(
+        keyword_result.success and len(keyword_result.data) > 0, "关键词检索命中规范编号"
+    )
+
+    resp = client.delete(
+        "/api/knowledge/delete",
+        params={"filename": "e2e_weak_current.txt"},
+        headers=admin_auth,
+    )
+    ok &= check(resp.status_code == 200, "文档删除")
 
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1

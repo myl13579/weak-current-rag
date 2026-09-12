@@ -8,6 +8,8 @@
 > v1.4 变更：修复安全 Critical C1–C4
 > v1.5 变更：落地 M4（WebSocket 全量 + wss）
 > v1.6 变更：落地 M5-a（认证底座 + 普通用户主线）
+> v1.7 变更：端到端预检 —— 修复 3 处阻塞性缺陷
+> v1.8 变更：取消 Docker，改为**本地零依赖部署**（SQLite + 本地文件存储），并**首次完成端到端验证**
 >
 > **实施进度**
 > - ✅ M1 接入层：`services/llm_factory.py`（ChatOpenAI/ChatAnthropic 统一接入）+ 意图分类 `with_structured_output`
@@ -19,6 +21,25 @@
 > - ✅ **M5-a 认证与用户主线**：`users`/`system_prompts`/`user_behavior_logs` 建表 + `chat_sessions.user_id`；`api/auth.py`（注册/登录）、`api/user.py`（资料/头像）、`api/sessions.py`（会话 CRUD，按 user_id 隔离）；`scripts/create_admin.py` 引导管理员；前端 `LoginPage` + 路由门卫 + 会话自动保存
 > - ✅ 冒烟验证：`verify_migration.py` 17/17、`verify_security.py` 9/9、`verify_ws.py` 7/7、`verify_m5.py` 15/15；前端 `tsc --noEmit` 通过
 > - ⬜ M5-b 管理员侧（提示词管理 / 用户信息 / 行为监控 / 对话查看与摘要）｜⬜ M6 增强收尾
+>
+> **端到端预检（v1.7）**：新增 `scripts/check_env.py`（依赖 + 服务连通性 + Embedding 自检）与 `scripts/e2e_smoke.py`（端到端用例）。预检暴露并修复了 **3 处阻塞性缺陷**：
+> 1. **`psycopg2` 未安装** → SQLAlchemy 无法解析 `postgresql://` 方言，任何触达数据库的请求都会崩（`ModuleNotFoundError`）。
+> 2. **`fastembed` 未安装** → 本地 Embedding 完全不可用。
+> 3. **Windows 下 Embedding 模型加载失败** → `huggingface_hub` 创建符号链接因权限失败且未回退为复制，`snapshots` 目录为空，onnxruntime 报 `NoSuchFile`；下载进度却显示 100%、`blobs` 中已有完整 90MB 模型，极具误导性。修复：`embedding.py` 增加 `HF_HUB_DISABLE_SYMLINKS=1`。
+>
+> 当前 `check_env.py` 结果：依赖与 Embedding **全部 PASS**，仅 PostgreSQL / MinIO 未启动。**端到端仍需先启动这两个服务**（`docker-compose up -d`，需 Docker Desktop 运行）。
+>
+> **零依赖部署（v1.8）**：Docker 方案取消（`dl.min.io` 不可达、pgvector 在 Windows 无预编译包）。改为**双后端架构**：
+> - 数据库：`DB_BACKEND=sqlite`（默认，零依赖）｜`postgres`（生产，pgvector）
+> - 对象存储：`STORAGE_BACKEND=local`（默认，本地文件）｜`minio`（生产）
+> - 向量检索：SQLite 走应用层余弦相似度（`services/vector_store.py`），PostgreSQL 走 pgvector `<=>`
+> - 新增 `start.ps1`（本地一键启动）保留 `start-docker.ps1`（容器模式）
+>
+> **首次端到端验证通过（25/25）**：`scripts/e2e_smoke.py` exit=0，覆盖建表 / 注册 / 登录 / 权限 403 / 资料读写 / 会话 CRUD / 幂等 / IDOR 隔离 / 行为日志，以及 **RAG 核心链路**（文档上传→切片→向量化→入库→向量检索命中→关键词检索命中→删除）。此前累积的「DB 逻辑未经真实执行」的验证债已清零。
+>
+> 全量回归：`check_env`、`e2e_smoke`、`verify_migration`(17)、`verify_security`(9)、`verify_ws`(7)、`verify_m5`(15) **全部 exit=0**；前端 `tsc --noEmit` 通过。
+>
+> 顺带清理：`pyproject.toml` 移除实测未使用的 `unstructured[pdf]` 与 `duckduckgo_search`（二者会引入约 60 个无关传递依赖，显著拖慢部署）。
 >
 > **⚠️ 依赖变更（重要）**：`passlib 1.7.4` 与 `bcrypt 5.0.0` **不兼容**（passlib 读取已移除的 `bcrypt.__about__`，触发 72 字节报错），已弃用 passlib，改用**原生 bcrypt(rounds=12)**；`pyproject.toml` 中 `passlib[bcrypt]` 已替换为 `bcrypt>=4.1.0`。
 >

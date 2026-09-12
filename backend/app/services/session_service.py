@@ -3,36 +3,60 @@
 
 安全要点：所有读写均以 user_id 作为过滤条件（**所有权校验**），
 避免通过猜测 session_id 读取或删除他人对话（IDOR）。
+
+实现要点：保存采用「先 UPDATE，未命中再 INSERT」的应用层 UPSERT，
+两侧条件都带 user_id，既保证幂等又不覆盖他人会话，且不依赖数据库方言特性。
 """
 import json
 
 from sqlalchemy import text
 
-from app.services.storage import db
+from app.services.storage import db, json_param
 
 
 class SessionService:
     def save(self, session_id: str, user_id: str, title: str, messages: list) -> None:
-        """按 id 幂等写入：存在则更新（同一会话重复保存不产生脏数据）。"""
+        params = {
+            "id": session_id,
+            "uid": user_id,
+            "title": (title or "新对话")[:255],
+            "messages": json.dumps(messages or [], ensure_ascii=False),
+        }
         session = db.get_session()
         try:
-            session.execute(
-                text("""
-                    INSERT INTO chat_sessions (id, user_id, title, messages, updated_at)
-                    VALUES (:id, :uid, :title, CAST(:messages AS jsonb), NOW())
-                    ON CONFLICT (id) DO UPDATE SET
-                        title = EXCLUDED.title,
-                        messages = EXCLUDED.messages,
-                        updated_at = NOW()
-                    WHERE chat_sessions.user_id = EXCLUDED.user_id
-                """),
-                {
-                    "id": session_id,
-                    "uid": user_id,
-                    "title": (title or "新对话")[:255],
-                    "messages": json.dumps(messages or [], ensure_ascii=False),
-                },
+            updated = (
+                session.execute(
+                    text(f"""
+                        UPDATE chat_sessions
+                        SET title = :title,
+                            messages = {json_param(":messages")},
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :id AND user_id = :uid
+                    """),
+                    params,
+                ).rowcount
+                or 0
             )
+
+            if updated == 0:
+                owner = session.execute(
+                    text("SELECT user_id FROM chat_sessions WHERE id = :id"),
+                    {"id": session_id},
+                ).first()
+                if owner is not None:
+                    # 该 id 已被他人占用：不覆盖，也不报错暴露存在性
+                    session.commit()
+                    return
+                session.execute(
+                    text(f"""
+                        INSERT INTO chat_sessions
+                            (id, user_id, title, messages, created_at, updated_at)
+                        VALUES
+                            (:id, :uid, :title, {json_param(":messages")},
+                             CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    """),
+                    params,
+                )
             session.commit()
         finally:
             session.close()
@@ -55,12 +79,12 @@ class SessionService:
 
         return [
             {
-                "id": r._mapping["id"],
-                "title": r._mapping["title"],
-                "created_at": str(r._mapping["created_at"]),
-                "updated_at": str(r._mapping["updated_at"]),
+                "id": row._mapping["id"],
+                "title": row._mapping["title"],
+                "created_at": str(row._mapping["created_at"]),
+                "updated_at": str(row._mapping["updated_at"]),
             }
-            for r in rows
+            for row in rows
         ]
 
     def get(self, session_id: str, user_id: str) -> dict | None:
@@ -80,10 +104,16 @@ class SessionService:
         if row is None:
             return None
         m = row._mapping
+        messages = m["messages"]
+        if isinstance(messages, str):
+            try:
+                messages = json.loads(messages)
+            except (TypeError, ValueError):
+                messages = []
         return {
             "id": m["id"],
             "title": m["title"],
-            "messages": m["messages"] or [],
+            "messages": messages or [],
             "created_at": str(m["created_at"]),
             "updated_at": str(m["updated_at"]),
         }

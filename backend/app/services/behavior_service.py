@@ -10,7 +10,7 @@ import logging
 
 from sqlalchemy import text
 
-from app.services.storage import db
+from app.services.storage import db, json_param
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +27,9 @@ class BehaviorService:
             session = db.get_session()
             try:
                 session.execute(
-                    text("""
+                    text(f"""
                         INSERT INTO user_behavior_logs (user_id, action, detail, ip)
-                        VALUES (:uid, :action, CAST(:detail AS jsonb), :ip)
+                        VALUES (:uid, :action, {json_param(":detail")}, :ip)
                     """),
                     {
                         "uid": user_id,
@@ -71,15 +71,25 @@ class BehaviorService:
 
         return [
             {
-                "id": r._mapping["id"],
-                "user_id": r._mapping["user_id"],
-                "action": r._mapping["action"],
-                "detail": r._mapping["detail"],
-                "ip": r._mapping["ip"],
-                "created_at": str(r._mapping["created_at"]),
+                "id": row._mapping["id"],
+                "user_id": row._mapping["user_id"],
+                "action": row._mapping["action"],
+                "detail": _parse_detail(row._mapping["detail"]),
+                "ip": row._mapping["ip"],
+                "created_at": str(row._mapping["created_at"]),
             }
-            for r in rows
+            for row in rows
         ]
+
+
+def _parse_detail(value):
+    """SQLite 存 TEXT，PG 由驱动直接返回 dict —— 统一为 dict。"""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+    return value or {}
 
 
 behavior_service = BehaviorService()

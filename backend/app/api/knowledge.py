@@ -1,12 +1,15 @@
 # backend/app/api/knowledge.py
 import os
-import json
 import uuid
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
-from app.tools.doc_parser import DocParserTool
-from app.services.embedding import embedding_service
-from app.services.storage import db
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy import text
+
 from app.middleware.auth import require_role
+from app.services.embedding import embedding_service
+from app.services.storage import db, json_field
+from app.services.vector_store import vector_store
+from app.tools.doc_parser import DocParserTool
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 parser = DocParserTool()
@@ -20,51 +23,34 @@ async def upload_document(
     chunk_overlap: int = Form(128),
     _user: dict = Depends(require_role("admin")),
 ):
-    """上传文档并自动解析索引"""
+    """上传文档并自动解析索引（需 admin 权限）。"""
     os.makedirs("uploads", exist_ok=True)
     file_path = f"uploads/{uuid.uuid4()}_{file.filename}"
-    with open(file_path, "wb") as f:
-        content = await file.read()
-        f.write(content)
+    with open(file_path, "wb") as fh:
+        fh.write(await file.read())
 
-    # 解析文档
     parse_result = await parser.execute(
-        file_path, chunk_strategy=strategy,
-        chunk_size=chunk_size, chunk_overlap=chunk_overlap,
+        file_path,
+        chunk_strategy=strategy,
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
     )
     if not parse_result.success:
         raise HTTPException(status_code=400, detail=parse_result.error)
 
-    # 生成向量并入库
     chunks = parse_result.data
-    texts = [d.content for d in chunks]
-    embeddings = await embedding_service.embed_texts(texts)
+    embeddings = await embedding_service.embed_texts([chunk.content for chunk in chunks])
 
-    session = db.get_session()
-    try:
-        from sqlalchemy import text
-        for chunk, vec in zip(chunks, embeddings):
-            session.execute(
-                text("""
-                    INSERT INTO documents (id, content, metadata, doc_type, embedding)
-                    VALUES (:id, :content, CAST(:metadata AS jsonb), :doc_type, CAST(:embedding AS vector))
-                    ON CONFLICT (id) DO NOTHING
-                """),
-                {
-                    "id": chunk.id,
-                    "content": chunk.content,
-                    "metadata": json.dumps({
-                        **chunk.metadata,
-                        "filename": file.filename,
-                        "strategy": strategy,
-                    }, ensure_ascii=False),
-                    "doc_type": chunk.doc_type,
-                    "embedding": str(vec),
-                },
-            )
-        session.commit()
-    finally:
-        session.close()
+    tuples = [
+        (
+            chunk.id,
+            chunk.content,
+            {**chunk.metadata, "filename": file.filename, "strategy": strategy},
+            chunk.doc_type,
+        )
+        for chunk in chunks
+    ]
+    vector_store.upsert_chunks(tuples, embeddings)
 
     return {
         "status": "success",
@@ -76,55 +62,66 @@ async def upload_document(
 
 @router.get("/list")
 async def list_documents():
-    """列出知识库文档"""
+    """列出知识库文档（按文件名聚合）。"""
+    filename_expr = json_field("metadata", "filename")
     session = db.get_session()
     try:
-        from sqlalchemy import text
         rows = session.execute(
-            text("""
-                SELECT DISTINCT metadata->>'filename' as filename,
-                       COUNT(*) as chunks,
-                       MAX(created_at) as updated_at
+            text(f"""
+                SELECT {filename_expr} AS filename,
+                       COUNT(*) AS chunks,
+                       MAX(created_at) AS updated_at
                 FROM documents
-                GROUP BY metadata->>'filename'
+                GROUP BY {filename_expr}
                 ORDER BY updated_at DESC
             """)
         ).fetchall()
-        return {
-            "documents": [
-                {"filename": r[0], "chunks": r[1], "updated_at": str(r[2])}
-                for r in rows
-            ]
-        }
     finally:
         session.close()
+
+    return {
+        "documents": [
+            {
+                "filename": row._mapping["filename"],
+                "chunks": row._mapping["chunks"],
+                "updated_at": str(row._mapping["updated_at"]),
+            }
+            for row in rows
+        ]
+    }
 
 
 @router.delete("/delete")
-async def delete_document(filename: str, _user: dict = Depends(require_role("admin"))):
-    """删除文档、向量及已上传的文件"""
+async def delete_document(
+    filename: str, _user: dict = Depends(require_role("admin"))
+):
+    """删除文档、向量及已上传的物理文件（需 admin 权限）。"""
+    filename_expr = json_field("metadata", "filename")
+    source_expr = json_field("metadata", "source")
+
     session = db.get_session()
     try:
-        from sqlalchemy import text
-        # 先查出关联的文件路径，用于清理上传目录
         rows = session.execute(
-            text("SELECT DISTINCT metadata->>'source' as source FROM documents WHERE metadata->>'filename' = :filename"),
+            text(
+                f"SELECT DISTINCT {source_expr} AS source FROM documents "
+                f"WHERE {filename_expr} = :filename"
+            ),
             {"filename": filename},
         ).fetchall()
 
-        # 删除数据库记录
         session.execute(
-            text("DELETE FROM documents WHERE metadata->>'filename' = :filename"),
+            text(f"DELETE FROM documents WHERE {filename_expr} = :filename"),
             {"filename": filename},
         )
         session.commit()
-
-        # 同步删除物理文件
-        for row in rows:
-            file_path = row[0]
-            if file_path and os.path.exists(file_path):
-                os.remove(file_path)
-
-        return {"status": "deleted", "filename": filename, "files_cleaned": len(rows)}
     finally:
         session.close()
+
+    files_cleaned = 0
+    for row in rows:
+        path = row._mapping["source"]
+        if path and os.path.exists(path):
+            os.remove(path)
+            files_cleaned += 1
+
+    return {"status": "deleted", "filename": filename, "files_cleaned": files_cleaned}

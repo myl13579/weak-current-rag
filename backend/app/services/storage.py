@@ -1,103 +1,239 @@
 # backend/app/services/storage.py
-import boto3
+"""存储层：数据库（SQLite 零依赖 / PostgreSQL 生产）与对象存储（本地 / MinIO）。
+
+设计目标：默认配置零外部依赖 —— SQLite + 本地文件系统，
+`pip install` 后即可运行；通过 DB_BACKEND / STORAGE_BACKEND 切回生产配置。
+
+注意：建表语句按方言分成两份显式清单，避免用字符串替换拼接 DDL（易错且难读）。
+"""
+import shutil
+from pathlib import Path
+
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+
 from app.config.settings import settings
+
+_SQLITE_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS documents (
+        id TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        metadata TEXT DEFAULT '{}',
+        doc_type TEXT DEFAULT 'text',
+        embedding TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_documents_type ON documents (doc_type)",
+    """
+    CREATE TABLE IF NOT EXISTS chat_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT,
+        title TEXT,
+        messages TEXT DEFAULT '[]',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_chat_sessions_user "
+    "ON chat_sessions (user_id, updated_at)",
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        nickname TEXT,
+        avatar_key TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users (username)",
+    """
+    CREATE TABLE IF NOT EXISTS system_prompts (
+        key TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_by TEXT,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_behavior_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT,
+        action TEXT NOT NULL,
+        detail TEXT DEFAULT '{}',
+        ip TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_behavior_user "
+    "ON user_behavior_logs (user_id, created_at)",
+]
+
+_POSTGRES_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS documents (
+        id VARCHAR(64) PRIMARY KEY,
+        content TEXT NOT NULL,
+        metadata JSONB DEFAULT '{}',
+        doc_type VARCHAR(16) DEFAULT 'text',
+        embedding vector(512),
+        created_at TIMESTAMP DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_documents_embedding
+        ON documents USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chat_sessions (
+        id VARCHAR(64) PRIMARY KEY,
+        title VARCHAR(255),
+        messages JSONB DEFAULT '[]',
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+    )
+    """,
+    "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS user_id VARCHAR(64)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_sessions_user "
+    "ON chat_sessions (user_id, updated_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        id VARCHAR(64) PRIMARY KEY,
+        username VARCHAR(64) UNIQUE NOT NULL,
+        password_hash VARCHAR(255) NOT NULL,
+        role VARCHAR(16) NOT NULL DEFAULT 'user',
+        nickname VARCHAR(64),
+        avatar_key VARCHAR(255),
+        created_at TIMESTAMP DEFAULT NOW()
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users (username)",
+    """
+    CREATE TABLE IF NOT EXISTS system_prompts (
+        key VARCHAR(64) PRIMARY KEY,
+        content TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_by VARCHAR(64),
+        updated_at TIMESTAMP DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_behavior_logs (
+        id BIGSERIAL PRIMARY KEY,
+        user_id VARCHAR(64),
+        action VARCHAR(32) NOT NULL,
+        detail JSONB DEFAULT '{}',
+        ip VARCHAR(64),
+        created_at TIMESTAMP DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_behavior_user "
+    "ON user_behavior_logs (user_id, created_at DESC)",
+]
+
+
+def json_field(column: str, key: str) -> str:
+    """按方言返回 JSON 字段取值表达式（用于 WHERE 过滤）。"""
+    if settings.db_backend == "sqlite":
+        return f"json_extract({column}, '$.{key}')"
+    return f"{column} ->> '{key}'"
+
+
+def json_param(placeholder: str) -> str:
+    """按方言返回 JSON 参数写入表达式（SQLite 直接写 TEXT，PG 需 CAST 为 jsonb）。"""
+    if settings.db_backend == "sqlite":
+        return placeholder
+    return f"CAST({placeholder} AS jsonb)"
 
 
 class DatabaseManager:
-    """管理 PostgreSQL + PGVector 连接（懒加载）"""
+    """管理数据库连接（懒加载），支持 SQLite 与 PostgreSQL。"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._engine = None
         self._session_factory = None
 
+    @property
+    def dialect(self) -> str:
+        return "postgres" if settings.db_backend == "postgres" else "sqlite"
+
     def _get_session_factory(self):
         if self._session_factory is None:
-            self._engine = create_engine(settings.database_url, pool_pre_ping=True)
+            if self.dialect == "sqlite":
+                Path(settings.sqlite_path).parent.mkdir(parents=True, exist_ok=True)
+                self._engine = create_engine(
+                    settings.sqlalchemy_url,
+                    connect_args={"check_same_thread": False},
+                )
+            else:
+                self._engine = create_engine(settings.sqlalchemy_url, pool_pre_ping=True)
             self._session_factory = sessionmaker(bind=self._engine)
         return self._session_factory
 
     def get_session(self):
         return self._get_session_factory()()
 
-    def init_vector_extension(self):
+    def init_vector_extension(self) -> None:
+        """pgvector 扩展注册（仅 PostgreSQL 需要）。"""
+        if self.dialect != "postgres":
+            return
         with self.get_session() as session:
             session.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             session.commit()
 
-    def ensure_tables(self):
+    def ensure_tables(self) -> None:
+        """幂等建表。逐条执行以兼容 SQLite（不支持一次多条语句）。"""
+        statements = (
+            _POSTGRES_STATEMENTS if self.dialect == "postgres" else _SQLITE_STATEMENTS
+        )
         with self.get_session() as session:
-            session.execute(text("""
-                CREATE TABLE IF NOT EXISTS documents (
-                    id VARCHAR(64) PRIMARY KEY,
-                    content TEXT NOT NULL,
-                    metadata JSONB DEFAULT '{}',
-                    doc_type VARCHAR(16) DEFAULT 'text',
-                    embedding vector(512),
-                    created_at TIMESTAMP DEFAULT NOW()
-                );
-                CREATE INDEX IF NOT EXISTS idx_documents_embedding
-                    ON documents USING ivfflat (embedding vector_cosine_ops)
-                    WITH (lists = 100);
-            """))
-            session.execute(text("""
-                CREATE TABLE IF NOT EXISTS chat_sessions (
-                    id VARCHAR(64) PRIMARY KEY,
-                    title VARCHAR(255),
-                    messages JSONB DEFAULT '[]',
-                    created_at TIMESTAMP DEFAULT NOW(),
-                    updated_at TIMESTAMP DEFAULT NOW()
-                );
-            """))
-            # M5：用户 / 提示词 / 行为日志，以及给 chat_sessions 补 user_id
-            session.execute(text("""
-                CREATE TABLE IF NOT EXISTS users (
-                    id VARCHAR(64) PRIMARY KEY,
-                    username VARCHAR(64) UNIQUE NOT NULL,
-                    password_hash VARCHAR(255) NOT NULL,
-                    role VARCHAR(16) NOT NULL DEFAULT 'user',
-                    nickname VARCHAR(64),
-                    avatar_key VARCHAR(255),
-                    created_at TIMESTAMP DEFAULT NOW()
-                );
-                CREATE INDEX IF NOT EXISTS idx_users_username ON users (username);
-
-                ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);
-                CREATE INDEX IF NOT EXISTS idx_chat_sessions_user
-                    ON chat_sessions (user_id, updated_at DESC);
-
-                CREATE TABLE IF NOT EXISTS system_prompts (
-                    key VARCHAR(64) PRIMARY KEY,
-                    content TEXT NOT NULL,
-                    version INTEGER NOT NULL DEFAULT 1,
-                    updated_by VARCHAR(64),
-                    updated_at TIMESTAMP DEFAULT NOW()
-                );
-
-                CREATE TABLE IF NOT EXISTS user_behavior_logs (
-                    id BIGSERIAL PRIMARY KEY,
-                    user_id VARCHAR(64),
-                    action VARCHAR(32) NOT NULL,
-                    detail JSONB DEFAULT '{}',
-                    ip VARCHAR(64),
-                    created_at TIMESTAMP DEFAULT NOW()
-                );
-                CREATE INDEX IF NOT EXISTS idx_behavior_user
-                    ON user_behavior_logs (user_id, created_at DESC);
-            """))
+            for statement in statements:
+                session.execute(text(statement))
             session.commit()
 
 
-class MinioStorage:
-    """管理 MinIO 对象存储（懒加载）"""
+class LocalStorage:
+    """本地文件系统对象存储（零依赖默认）。"""
 
-    def __init__(self):
+    def __init__(self) -> None:
+        self._root = Path(settings.local_storage_dir)
+
+    def _resolve(self, key: str) -> Path:
+        """解析对象 key，拒绝越界路径（防路径遍历）。"""
+        candidate = Path(key)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            raise ValueError(f"非法对象 key: {key}")
+        root = self._root.resolve()
+        target = (root / candidate).resolve()
+        if target != root and root not in target.parents:
+            raise ValueError(f"非法对象 key: {key}")
+        return target
+
+    def upload_file(self, key: str, file_path: str) -> None:
+        target = self._resolve(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file_path, target)
+
+    def get_presigned_url(self, key: str, expires: int = 3600) -> str:
+        """本地模式无签名概念，返回可直接读取的本地路径。"""
+        return str(self._resolve(key))
+
+
+class MinioStorage:
+    """MinIO 对象存储（生产可选）。"""
+
+    def __init__(self) -> None:
         self._client = None
         self._bucket_ready = False
 
     def _get_client(self):
         if self._client is None:
+            import boto3
+
             self._client = boto3.client(
                 "s3",
                 endpoint_url=f"http://{settings.minio_endpoint}",
@@ -106,7 +242,7 @@ class MinioStorage:
             )
         return self._client
 
-    def _ensure_bucket(self):
+    def _ensure_bucket(self) -> None:
         if not self._bucket_ready:
             client = self._get_client()
             buckets = [b["Name"] for b in client.list_buckets().get("Buckets", [])]
@@ -114,7 +250,7 @@ class MinioStorage:
                 client.create_bucket(Bucket=settings.minio_bucket)
             self._bucket_ready = True
 
-    def upload_file(self, key: str, file_path: str):
+    def upload_file(self, key: str, file_path: str) -> None:
         self._ensure_bucket()
         self._get_client().upload_file(file_path, settings.minio_bucket, key)
 
@@ -128,4 +264,4 @@ class MinioStorage:
 
 
 db = DatabaseManager()
-storage = MinioStorage()
+storage = LocalStorage() if settings.storage_backend == "local" else MinioStorage()
