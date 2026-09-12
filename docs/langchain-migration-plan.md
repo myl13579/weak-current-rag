@@ -12,6 +12,7 @@
 > v1.8 变更：取消 Docker，改为**本地零依赖部署**（SQLite + 本地文件存储），并**首次完成端到端验证**
 > v1.9 变更：落地 M5-b（管理员侧）—— 提示词版本化 + 热更新 + 回滚 + 管理员控制台
 > v2.0 变更：修复安全 High H1–H5（XSS 消毒 / 路径遍历 / 提示词注入 / 限流 / tsquery 转义）
+> v2.1 变更：落地 M6 增强收尾（checkpointer 对话记忆 / LangSmith / RAGAS / README）
 >
 > **实施进度**
 > - ✅ M1 接入层：`services/llm_factory.py`（ChatOpenAI/ChatAnthropic 统一接入）+ 意图分类 `with_structured_output`
@@ -23,7 +24,8 @@
 > - ✅ **M5-a 认证与用户主线**：`users`/`system_prompts`/`user_behavior_logs` 建表 + `chat_sessions.user_id`；`api/auth.py`（注册/登录）、`api/user.py`（资料/头像）、`api/sessions.py`（会话 CRUD，按 user_id 隔离）；`scripts/create_admin.py` 引导管理员；前端 `LoginPage` + 路由门卫 + 会话自动保存
 > - ✅ 冒烟验证：`verify_migration.py` 17/17、`verify_security.py` 9/9、`verify_ws.py` 7/7、`verify_m5.py` 15/15；前端 `tsc --noEmit` 通过
 > - ✅ **安全 High（H1–H5）**：XSS 消毒（dompurify）、路径遍历（basename + 扩展名白名单 + 纯 uuid 存储名）、提示词注入（数据边界声明 + XML 隔离）、限流（内存滑动窗口）、tsquery 转义
-> - ⬜ M6 增强收尾（checkpointer / LangSmith / RAGAS / README）｜⬜ 安全 M1–M7
+> - ✅ **安全 Medium（M1–M7）**：CSP 兼容 WS（M1）、错误信息脱敏（M2）、token 短时效缓解（M3）、知识库投毒上传者溯源 + 大小上限（M4）、密钥日志脱敏（M5）、安全头补齐（M6）、JWT 声明校验（M7）
+> - ✅ **M6 增强收尾**：checkpointer 对话记忆（AsyncSqliteSaver + add_messages）、LangSmith 可观测性、RAGAS 评估、README 重写
 >
 > **端到端预检（v1.7）**：新增 `scripts/check_env.py`（依赖 + 服务连通性 + Embedding 自检）与 `scripts/e2e_smoke.py`（端到端用例）。预检暴露并修复了 **3 处阻塞性缺陷**：
 > 1. **`psycopg2` 未安装** → SQLAlchemy 无法解析 `postgresql://` 方言，任何触达数据库的请求都会崩（`ModuleNotFoundError`）。
