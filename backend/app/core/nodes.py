@@ -8,7 +8,7 @@ from typing import Literal
 
 import logging
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
@@ -45,10 +45,16 @@ _legacy_classifier = IntentClassifier()
 
 
 async def classify_node(state: GraphState) -> dict:
-    """阶段 1：意图分类。LangChain 结构化输出，异常时回退旧实现。"""
+    """阶段 1：意图分类。LangChain 结构化输出，异常时回退旧实现。
+
+    注意：DeepSeek 不支持 OpenAI 的 response_format（JSON mode），
+    因此必须用 `method="function_calling"`（DeepSeek 支持 tool calling）。
+    """
     query = state["query"]
     try:
-        structured = get_chat_model(temperature=0.0).with_structured_output(IntentSchema)
+        structured = get_chat_model(temperature=0.0).with_structured_output(
+            IntentSchema, method="function_calling"
+        )
         parsed: IntentSchema = await structured.ainvoke(
             [("system", prompt_service.get("intent_classifier")), ("user", query)]
         )
@@ -60,7 +66,7 @@ async def classify_node(state: GraphState) -> dict:
             raw_query=query,
         )
     except Exception:
-        # M1 渐进式策略：结构化输出失败时保留旧实现兜底
+        # 结构化输出失败时用 JSON 解析兜底
         intent = await _legacy_classifier.classify(query)
 
     # 用户手动选择的角色优先于 LLM 猜测
@@ -168,8 +174,13 @@ def _format_history(messages: list) -> str:
     return "\n".join(lines)
 
 
-async def generate_node(state: GraphState) -> dict:
-    """阶段 6：生成回答（LCEL 链）。"""
+async def generate_node(state: GraphState):
+    """阶段 6：生成回答（流式，逐 token 产出）。
+
+    以 async generator 形式逐 chunk yield AIMessageChunk，配合 graph 的
+    `stream_mode="messages"` 实现真正的逐字流式输出；最终 yield 完整 answer
+    供 state 累积（checkpointer 多轮记忆）。
+    """
     intent = state["intent"]
     context, web_context = _format_context(
         state.get("docs", []), state.get("web_docs", [])
@@ -185,11 +196,12 @@ async def generate_node(state: GraphState) -> dict:
             "⚠️ 未配置 LLM API Key，无法生成回答。"
             "请在 backend/.env 中设置 DEEPSEEK_API_KEY 后重启服务。"
         )
-        return {
+        yield {
             "answer": fallback,
             "needs_clarification": False,
             "messages": [AIMessage(content=fallback)],
         }
+        return
 
     prompt = ChatPromptTemplate.from_messages(
         [
@@ -198,23 +210,29 @@ async def generate_node(state: GraphState) -> dict:
         ]
     )
     chain = prompt | get_chat_model() | StrOutputParser()
+    inputs = {
+        "role_prompt": ROLE_PROMPTS.get(intent.role, ROLE_PROMPTS["user"]),
+        "history": history,
+        "context": context,
+        "web_context": web_context,
+        "query": state["query"],
+    }
+    parts: list[str] = []
     try:
-        answer = await chain.ainvoke(
-            {
-                "role_prompt": ROLE_PROMPTS.get(intent.role, ROLE_PROMPTS["user"]),
-                "history": history,
-                "context": context,
-                "web_context": web_context,
-                "query": state["query"],
-            }
-        )
+        async for chunk in chain.astream(inputs):
+            parts.append(chunk)
+            # 逐 token 产出，供 stream_mode="messages" 捕获
+            yield {"messages": [AIMessageChunk(content=chunk)]}
     except Exception as exc:  # noqa: BLE001
         logger.warning("回答生成失败 query=%s", state.get("query"), exc_info=True)
         answer = f"⚠️ 生成回答失败（{type(exc).__name__}）。请检查 LLM 配置与网络连通性。"
+        yield {
+            "answer": answer,
+            "needs_clarification": False,
+            "messages": [AIMessage(content=answer)],
+        }
+        return
 
-    # 返回 AIMessage 供 checkpointer 累积，实现多轮记忆
-    return {
-        "answer": answer,
-        "needs_clarification": False,
-        "messages": [AIMessage(content=answer)],
-    }
+    answer = "".join(parts)
+    # 最终 state 更新（不含 messages，避免与逐 chunk 的 AIMessageChunk 重复累积）
+    yield {"answer": answer, "needs_clarification": False}

@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 _JSON_PROMPT = (
     INTENT_SYSTEM_PROMPT
     + "\n\n请严格只输出一个 JSON 对象（不要任何额外文字），格式：\n"
-    '{"role": "user", "intent_type": "query", "entities": [], "confidence": 0.9}'
+    # 注意：JSON 花括号需转义为双花括号，避免被 ChatPromptTemplate 当作模板变量
+    '{{"role": "user", "intent_type": "query", "entities": [], "confidence": 0.9}}'
 )
 
 
