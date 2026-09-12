@@ -1,6 +1,6 @@
 # weak-current-rag 迁移 LangChain/LangGraph 开发计划
 
-> 版本：v1.4　|　日期：2026-09-12　|　状态：实施中
+> 版本：v1.5　|　日期：2026-09-12　|　状态：实施中
 > 迁移策略：**渐进式**（保留数据库 / Embedding / 前端框架，替换编排层、接入层，并新增权限与实时通信）
 > v1.1 变更：新增 WebSocket 通信、前后端解耦、管理员/普通用户权限体系
 > v1.2 变更：落地 M1 + M3（LangChain 接入层 / LangGraph 编排层），commit `b85068b`
@@ -10,6 +10,7 @@
 > v1.6 变更：落地 M5-a（认证底座 + 普通用户主线）
 > v1.7 变更：端到端预检 —— 修复 3 处阻塞性缺陷
 > v1.8 变更：取消 Docker，改为**本地零依赖部署**（SQLite + 本地文件存储），并**首次完成端到端验证**
+> v1.9 变更：落地 M5-b（管理员侧）—— 提示词版本化 + 热更新 + 回滚 + 管理员控制台
 >
 > **实施进度**
 > - ✅ M1 接入层：`services/llm_factory.py`（ChatOpenAI/ChatAnthropic 统一接入）+ 意图分类 `with_structured_output`
@@ -20,7 +21,7 @@
 > - ✅ **M4 WebSocket**：`api/ws.py`（首帧认证 / 心跳 / 任务级取消 / ConnectionManager）+ 前端 `ws/client.ts`（指数退避重连）+ CSP 放行 `ws: wss:`；协议见 `docs/ws-protocol.md`
 > - ✅ **M5-a 认证与用户主线**：`users`/`system_prompts`/`user_behavior_logs` 建表 + `chat_sessions.user_id`；`api/auth.py`（注册/登录）、`api/user.py`（资料/头像）、`api/sessions.py`（会话 CRUD，按 user_id 隔离）；`scripts/create_admin.py` 引导管理员；前端 `LoginPage` + 路由门卫 + 会话自动保存
 > - ✅ 冒烟验证：`verify_migration.py` 17/17、`verify_security.py` 9/9、`verify_ws.py` 7/7、`verify_m5.py` 15/15；前端 `tsc --noEmit` 通过
-> - ⬜ M5-b 管理员侧（提示词管理 / 用户信息 / 行为监控 / 对话查看与摘要）｜⬜ M6 增强收尾
+> - ⬜ M6 增强收尾（checkpointer / LangSmith / RAGAS / README）｜⬜ 安全 H1–H5 / M1–M7
 >
 > **端到端预检（v1.7）**：新增 `scripts/check_env.py`（依赖 + 服务连通性 + Embedding 自检）与 `scripts/e2e_smoke.py`（端到端用例）。预检暴露并修复了 **3 处阻塞性缺陷**：
 > 1. **`psycopg2` 未安装** → SQLAlchemy 无法解析 `postgresql://` 方言，任何触达数据库的请求都会崩（`ModuleNotFoundError`）。
