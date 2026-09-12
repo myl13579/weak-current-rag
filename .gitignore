@@ -13,3 +13,9 @@ backend/*.egg-info/
 .workbuddy/
 .vscode/
 .idea/
+
+# 一次性诊断脚本 (开发期使用，勿入仓)
+_*_probe.py
+_*_diag*.py
+_*.py
+_*.ps1
