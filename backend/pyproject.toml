@@ -24,6 +24,14 @@ dependencies = [
     "sse-starlette>=2.0.0",
     "python-dotenv>=1.0.0",
     "duckduckgo_search>=6.3.0",
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "langgraph>=0.2.0",
+    "langchain-openai>=0.2.0",
+    "langchain-anthropic>=0.2.0",
+    "langchain-postgres>=0.0.10",
+    "langchain-community>=0.3.0",
+    "langsmith>=0.1.0",
 ]
 
 [project.optional-dependencies]
