@@ -5,6 +5,10 @@ from app.config.settings import settings
 
 # HuggingFace 国内镜像（网络受限环境）
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+# Windows 下 huggingface_hub 创建符号链接常因权限不足失败，且不会自动回退为复制，
+# 导致 snapshots 目录为空、模型加载报 NoSuchFile。强制按复制方式落盘。
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 
 class EmbeddingService:

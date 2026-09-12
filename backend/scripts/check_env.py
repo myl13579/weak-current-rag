@@ -59,6 +59,24 @@ def check_dialect() -> bool:
         return False
 
 
+def check_embedding() -> bool:
+    """验证本地 Embedding 可用（首次会下载 ~90MB 模型，之后走缓存）。"""
+    import asyncio
+
+    try:
+        from app.services.embedding import embedding_service
+
+        vector = asyncio.run(embedding_service.embed_text("弱电测试"))
+        if vector and len(vector) == embedding_service.EMBEDDING_DIM:
+            print(f"PASS  本地 Embedding 可用 (dim={len(vector)})")
+            return True
+        print(f"FAIL  Embedding 维度异常: {len(vector) if vector else 0}")
+        return False
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL  本地 Embedding 不可用 -> {type(exc).__name__}: {exc}")
+        return False
+
+
 def check_tcp(host: str, port: int, label: str) -> bool:
     with socket.socket() as sock:
         sock.settimeout(2)
@@ -76,6 +94,7 @@ def main() -> int:
 
     ok = check_modules()
     ok &= check_dialect()
+    ok &= check_embedding()
 
     parsed = urlparse(settings.database_url)
     ok &= check_tcp(parsed.hostname or "localhost", parsed.port or 5432, "PostgreSQL")
