@@ -1,11 +1,12 @@
 import type { ChatResponse, UserRole } from '../types';
+import { authHeaders } from './auth';
 
 const BASE_URL = '/api';
 
 export async function askQuestion(query: string, role?: UserRole): Promise<ChatResponse> {
   const resp = await fetch(`${BASE_URL}/chat/ask`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ query, role }),
   });
   if (!resp.ok) throw new Error(`API error: ${resp.status}`);
@@ -25,6 +26,7 @@ export async function uploadDocument(
   if (chunkOverlap !== undefined) form.append('chunk_overlap', String(chunkOverlap));
   const resp = await fetch(`${BASE_URL}/knowledge/upload`, {
     method: 'POST',
+    headers: { ...authHeaders() }, // 需 admin 角色
     body: form,
   });
   if (!resp.ok) throw new Error(`Upload failed: ${resp.status}`);
@@ -41,5 +43,6 @@ export async function listDocuments(): Promise<{
 export async function deleteDocument(filename: string): Promise<void> {
   await fetch(`${BASE_URL}/knowledge/delete?filename=${encodeURIComponent(filename)}`, {
     method: 'DELETE',
+    headers: { ...authHeaders() }, // 需 admin 角色
   });
 }

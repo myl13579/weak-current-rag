@@ -50,6 +50,42 @@ class DatabaseManager:
                     updated_at TIMESTAMP DEFAULT NOW()
                 );
             """))
+            # M5：用户 / 提示词 / 行为日志，以及给 chat_sessions 补 user_id
+            session.execute(text("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id VARCHAR(64) PRIMARY KEY,
+                    username VARCHAR(64) UNIQUE NOT NULL,
+                    password_hash VARCHAR(255) NOT NULL,
+                    role VARCHAR(16) NOT NULL DEFAULT 'user',
+                    nickname VARCHAR(64),
+                    avatar_key VARCHAR(255),
+                    created_at TIMESTAMP DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_users_username ON users (username);
+
+                ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);
+                CREATE INDEX IF NOT EXISTS idx_chat_sessions_user
+                    ON chat_sessions (user_id, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS system_prompts (
+                    key VARCHAR(64) PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    updated_by VARCHAR(64),
+                    updated_at TIMESTAMP DEFAULT NOW()
+                );
+
+                CREATE TABLE IF NOT EXISTS user_behavior_logs (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id VARCHAR(64),
+                    action VARCHAR(32) NOT NULL,
+                    detail JSONB DEFAULT '{}',
+                    ip VARCHAR(64),
+                    created_at TIMESTAMP DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_behavior_user
+                    ON user_behavior_logs (user_id, created_at DESC);
+            """))
             session.commit()
 
 

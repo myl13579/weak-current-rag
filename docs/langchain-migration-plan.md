@@ -7,6 +7,7 @@
 > v1.3 变更：落地 M2（LangChain 检索层）；**S1 决策确定：全量 WebSocket + wss 加密**
 > v1.4 变更：修复安全 Critical C1–C4
 > v1.5 变更：落地 M4（WebSocket 全量 + wss）
+> v1.6 变更：落地 M5-a（认证底座 + 普通用户主线）
 >
 > **实施进度**
 > - ✅ M1 接入层：`services/llm_factory.py`（ChatOpenAI/ChatAnthropic 统一接入）+ 意图分类 `with_structured_output`
@@ -15,8 +16,11 @@
 > - ✅ 兼容门面：`orchestrator.py` 委托 graph，对外 API 契约不变
 > - ✅ **安全 Critical（C1–C4）**：生产态弱密钥/弱凭证拒绝启动；`verify_token` 无凭证 401；上传/删除接口 `require_role("admin")`；配套 `scripts/issue_token.py`（无 HTTP 后门）
 > - ✅ **M4 WebSocket**：`api/ws.py`（首帧认证 / 心跳 / 任务级取消 / ConnectionManager）+ 前端 `ws/client.ts`（指数退避重连）+ CSP 放行 `ws: wss:`；协议见 `docs/ws-protocol.md`
-> - ✅ 冒烟验证：`verify_migration.py` 17/17、`verify_security.py` 9/9、`verify_ws.py` 7/7；前端 `tsc --noEmit` 通过
-> - ⬜ M5 权限体系｜⬜ M6 增强收尾
+> - ✅ **M5-a 认证与用户主线**：`users`/`system_prompts`/`user_behavior_logs` 建表 + `chat_sessions.user_id`；`api/auth.py`（注册/登录）、`api/user.py`（资料/头像）、`api/sessions.py`（会话 CRUD，按 user_id 隔离）；`scripts/create_admin.py` 引导管理员；前端 `LoginPage` + 路由门卫 + 会话自动保存
+> - ✅ 冒烟验证：`verify_migration.py` 17/17、`verify_security.py` 9/9、`verify_ws.py` 7/7、`verify_m5.py` 15/15；前端 `tsc --noEmit` 通过
+> - ⬜ M5-b 管理员侧（提示词管理 / 用户信息 / 行为监控 / 对话查看与摘要）｜⬜ M6 增强收尾
+>
+> **⚠️ 依赖变更（重要）**：`passlib 1.7.4` 与 `bcrypt 5.0.0` **不兼容**（passlib 读取已移除的 `bcrypt.__about__`，触发 72 字节报错），已弃用 passlib，改用**原生 bcrypt(rounds=12)**；`pyproject.toml` 中 `passlib[bcrypt]` 已替换为 `bcrypt>=4.1.0`。
 >
 > **M2 实现选择说明**：未直接改用 `langchain-postgres.PGVector`（其 `collection_id/cmetadata` schema 与现有 `documents` 表不兼容），改为把已验证的 SQL 工具包装为 LangChain `BaseRetriever`，零迁移成本且行为可对齐。
 >

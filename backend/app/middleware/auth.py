@@ -1,24 +1,42 @@
 # backend/app/middleware/auth.py
-"""JWT 认证与集中式角色授权。
+"""JWT 认证、密码哈希与集中式角色授权。
 
 安全要点：
 - C2 修复：`verify_token` 无凭证时抛 401，不再返回 None（原实现导致鉴权被静默绕过）。
 - 角色校验集中在 `require_role`，各接口不自行判断 role，便于后续扩展为 RBAC 表。
+- 密码哈希使用原生 bcrypt（rounds=12）。原 passlib 方案与 bcrypt>=4.1 不兼容
+  （passlib 1.7.4 读取已移除的 `bcrypt.__about__`，且触发 72 字节报错），故弃用。
 """
+import bcrypt
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 
 from app.config.settings import settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer(auto_error=False)
 
 VALID_ROLES = ("admin", "user")
+BCRYPT_ROUNDS = 12
+MAX_PASSWORD_BYTES = 72  # bcrypt 硬限制
+
+
+def hash_password(password: str) -> str:
+    """生成 bcrypt 哈希。超长密码直接拒绝，避免静默截断带来的歧义。"""
+    raw = password.encode("utf-8")
+    if len(raw) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"密码长度不得超过 {MAX_PASSWORD_BYTES} 字节")
+    return bcrypt.hashpw(raw, bcrypt.gensalt(rounds=BCRYPT_ROUNDS)).decode("utf-8")
+
+
+def verify_password(password: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+    except (ValueError, TypeError):
+        return False
 
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:

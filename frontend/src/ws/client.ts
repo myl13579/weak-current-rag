@@ -7,6 +7,7 @@
  * - 重连：指数退避 + 抖动（1s → 2s → … → 30s 上限）
  * - wss：前端按页面协议自动选择 ws/wss，TLS 由反向代理终止
  */
+import { getToken } from '../auth/token';
 
 export interface AuthOkFrame {
   type: 'auth_ok';
@@ -42,19 +43,6 @@ export interface ChatSocketHandlers {
 
 const HEARTBEAT_MS = 30_000;
 const MAX_BACKOFF_MS = 30_000;
-const TOKEN_KEY = 'wcr_token';
-
-export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-}
-
-export function clearToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
-}
 
 function buildUrl(): string {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';

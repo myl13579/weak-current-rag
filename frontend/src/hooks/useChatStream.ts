@@ -1,13 +1,32 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { saveSession } from '../api/auth';
 import { useChatStore } from '../store/chatStore';
 import type { ChatMessage } from '../types';
 import { ChatSocket } from '../ws/client';
 
 /**
- * WebSocket 流式对话 Hook（M4）
+ * 把当前会话持久化到后端（F17 会话自动保存）。
+ * best-effort：失败不打断对话，留待下次触发重试。
+ */
+function persistActiveSession(): void {
+  const { sessions, activeSessionId } = useChatStore.getState();
+  const session = activeSessionId
+    ? sessions.find(s => s.id === activeSessionId)
+    : null;
+  if (!session) return;
+
+  void saveSession({
+    id: session.id,
+    title: session.title,
+    messages: session.messages,
+  }).catch(() => undefined);
+}
+
+/**
+ * WebSocket 流式对话 Hook（M4 / M5）
  *
  * 连接生命周期与组件挂载绑定；对话状态放在 Zustand，切换页面不丢失。
- * 断线重连、心跳由 ChatSocket 内部负责。
+ * 断线重连、心跳由 ChatSocket 内部负责；一轮结束后自动持久化会话。
  */
 export function useChatStream() {
   const sessions = useChatStore(s => s.sessions);
@@ -25,10 +44,15 @@ export function useChatStream() {
   useEffect(() => {
     const socket = new ChatSocket({
       onToken: text => useChatStore.getState().appendToLastMessage(text),
-      onDone: frame =>
-        useChatStore
-          .getState()
-          .finalizeLastMessage(frame.answer, frame.references as ChatMessage['references']),
+      onDone: frame => {
+        const store = useChatStore.getState();
+        store.finalizeLastMessage(
+          frame.answer,
+          frame.references as ChatMessage['references'],
+        );
+        store.setLoading(false);
+        persistActiveSession();
+      },
       onCancelled: () => useChatStore.getState().setLoading(false),
       onError: message => {
         const store = useChatStore.getState();

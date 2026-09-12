@@ -1,0 +1,53 @@
+# backend/app/api/sessions.py
+"""会话接口：列表 / 保存 / 详情 / 删除。
+
+全部按 user_id 做所有权隔离（IDOR 防护）。
+"""
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+
+from app.api.auth import client_ip
+from app.middleware.auth import verify_token
+from app.services.behavior_service import behavior_service
+from app.services.session_service import session_service
+
+router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+
+class SessionSaveRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    title: str = Field(default="新对话", max_length=255)
+    messages: list[dict] = Field(default_factory=list)
+
+
+@router.get("")
+async def list_sessions(payload: dict = Depends(verify_token)):
+    return {"sessions": session_service.list_for_user(str(payload["sub"]))}
+
+
+@router.post("")
+async def save_session(req: SessionSaveRequest, payload: dict = Depends(verify_token)):
+    session_service.save(req.id, str(payload["sub"]), req.title, req.messages)
+    return {"status": "saved", "id": req.id}
+
+
+@router.get("/{session_id}")
+async def get_session(session_id: str, payload: dict = Depends(verify_token)):
+    session = session_service.get(session_id, str(payload["sub"]))
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+    return session
+
+
+@router.delete("/{session_id}")
+async def delete_session(
+    session_id: str, request: Request, payload: dict = Depends(verify_token)
+):
+    user_id = str(payload["sub"])
+    if not session_service.delete(session_id, user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+
+    behavior_service.log(
+        user_id, "delete_session", {"session_id": session_id}, client_ip(request)
+    )
+    return {"status": "deleted", "id": session_id}
