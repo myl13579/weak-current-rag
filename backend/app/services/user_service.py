@@ -148,12 +148,16 @@ class UserService:
         return self.get_by_id(user_id) or {}
 
     def list_users(self) -> list[dict]:
+        """用户列表（含会话数，作为活跃度参考）。"""
         session = db.get_session()
         try:
             rows = session.execute(
                 text("""
-                    SELECT id, username, role, nickname, created_at
-                    FROM users ORDER BY created_at DESC
+                    SELECT u.id, u.username, u.role, u.nickname, u.created_at,
+                           (SELECT COUNT(*) FROM chat_sessions s
+                            WHERE s.user_id = u.id) AS session_count
+                    FROM users u
+                    ORDER BY u.created_at DESC
                 """)
             ).fetchall()
         finally:
@@ -166,6 +170,7 @@ class UserService:
                 "role": r._mapping["role"],
                 "nickname": r._mapping["nickname"],
                 "created_at": str(r._mapping["created_at"]),
+                "session_count": r._mapping["session_count"],
             }
             for r in rows
         ]

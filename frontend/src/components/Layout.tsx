@@ -1,28 +1,51 @@
-import React, { useState } from 'react';
-import { Layout as AntLayout, Menu, Button, Drawer } from 'antd';
+import React, { useMemo, useState } from 'react';
+import { Layout as AntLayout, Menu, Button, Drawer, Dropdown, Avatar, Space } from 'antd';
 import {
   MessageOutlined, DatabaseOutlined, HistoryOutlined,
-  MenuOutlined,
+  MenuOutlined, SettingOutlined, UserOutlined, LogoutOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { isAdmin as isCurrentUserAdmin, getCurrentUser, clearCurrentUser } from '../auth/user';
+import { logout } from '../api/auth';
 
-const { Sider, Content } = AntLayout;
-
-const menuItems = [
-  { key: '/', icon: <MessageOutlined />, label: '智能问答' },
-  { key: '/knowledge', icon: <DatabaseOutlined />, label: '知识库' },
-  { key: '/history', icon: <HistoryOutlined />, label: '历史记录' },
-];
+const { Sider, Content, Header } = AntLayout;
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const user = getCurrentUser();
+
+  const menuItems = useMemo(() => {
+    const base = [
+      { key: '/', icon: <MessageOutlined />, label: '智能问答' },
+      { key: '/knowledge', icon: <DatabaseOutlined />, label: '知识库' },
+      { key: '/history', icon: <HistoryOutlined />, label: '历史记录' },
+    ];
+    if (isCurrentUserAdmin()) {
+      base.push({ key: '/admin', icon: <SettingOutlined />, label: '管理控制台' });
+    }
+    return base;
+  }, [user?.role]);
 
   const handleMenuClick = (key: string) => {
     navigate(key);
     setMobileMenuOpen(false);
   };
+
+  const handleLogout = () => {
+    logout();
+    clearCurrentUser();
+    navigate('/login', { replace: true });
+  };
+
+  const userMenuItems = user
+    ? [
+        { key: 'profile', icon: <UserOutlined />, label: `${user.username} (${user.role})`, disabled: true },
+        { type: 'divider' as const },
+        { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: handleLogout },
+      ]
+    : [];
 
   const sidebar = (
     <>
@@ -31,7 +54,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </div>
       <Menu
         mode="inline"
-        selectedKeys={[location.pathname]}
+        selectedKeys={[
+          // 选中匹配的菜单项（处理 /admin 子路径）
+          ...menuItems
+            .filter(m => location.pathname === m.key || (m.key !== '/' && location.pathname.startsWith(m.key)))
+            .map(m => m.key),
+        ]}
         items={menuItems}
         onClick={({ key }) => handleMenuClick(key)}
       />
@@ -53,7 +81,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         {sidebar}
       </Sider>
 
-      {/* 移动端侧边栏 */}
+      {/* 移动端顶部栏 */}
       <div className="mobile-header">
         <Button
           type="text"
@@ -63,6 +91,34 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         />
         <span style={{ fontWeight: 600, fontSize: 16 }}>⚡ 弱电问答</span>
       </div>
+
+      {/* 内容区 Header：用户菜单 */}
+      <AntLayout>
+        <Header
+          className="app-header"
+          style={{
+            background: '#fff',
+            borderBottom: '1px solid var(--border-light)',
+            padding: '0 24px',
+            display: 'flex',
+            justifyContent: 'flex-end',
+            alignItems: 'center',
+          }}
+        >
+          {user ? (
+            <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
+              <Space style={{ cursor: 'pointer' }}>
+                <Avatar size="small" icon={<UserOutlined />} />
+                <span>{user.username}</span>
+                {isCurrentUserAdmin() && (
+                  <span style={{ color: 'var(--primary)', fontSize: 12 }}>· admin</span>
+                )}
+              </Space>
+            </Dropdown>
+          ) : null}
+        </Header>
+        <Content style={{ padding: 24 }}>{children}</Content>
+      </AntLayout>
 
       <Drawer
         title="⚡ 弱电问答"
@@ -74,10 +130,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       >
         {sidebar}
       </Drawer>
-
-      <Content style={{ padding: 24 }}>
-        {children}
-      </Content>
     </AntLayout>
   );
 };

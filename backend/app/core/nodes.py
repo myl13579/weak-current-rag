@@ -6,6 +6,8 @@
 """
 from typing import Literal
 
+import logging
+
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
@@ -13,45 +15,17 @@ from pydantic import BaseModel, Field
 from app.config.settings import settings
 from app.core.intent_classifier import IntentClassifier
 from app.core.knowledge_router import KnowledgeRouter
+from app.core.prompts import ANSWER_USER_TEMPLATE, CLARIFY_MESSAGE
 from app.core.response_builder import ROLE_PROMPTS
 from app.core.retriever_agent import RetrieverAgent
 from app.core.state import GraphState
 from app.models.schemas import Document, IntentResult
 from app.retrievers.hybrid_retriever import build_hybrid_retriever
 from app.retrievers.tool_retriever import from_lc_document
-from app.services.llm_factory import get_chat_model
+from app.services.llm_factory import get_chat_model, is_llm_configured
+from app.services.prompt_service import prompt_service
 
-CLARIFY_MESSAGE = (
-    "我没完全理解您的问题，能更具体地描述吗？例如：您是想查询某个规范标准、"
-    "了解设备参数，还是需要操作指导？"
-)
-
-INTENT_SYSTEM_PROMPT = """你是一个弱电领域问答系统的意图分析器。
-分析用户问题，判断提问者角色与意图类型。
-
-角色定义：
-- user: 普通用户，宽泛提问
-- engineer: 施工/安装人员，关注操作细节
-- designer: 设计工程师，关注标准和参数
-- manager: 项目管理人员，关注成本和管理
-
-意图类型：
-- query: 知识查询
-- compare: 方案/产品对比
-- operation: 操作指导
-- clarification: 请求澄清"""
-
-ANSWER_SYSTEM_PROMPT = """你是弱电领域智能助手。回答时遵循：
-1. 优先使用本地知识库内容回答
-2. 引用来源（规范编号/章节）
-3. {role_prompt}
-4. 如果引用了网络资料，明确标注"以下内容来自网络搜索"
-5. 不确定的内容要如实说明
-6. 用中文回答"""
-
-ANSWER_USER_TEMPLATE = (
-    "基于以下资料回答问题：\n\n{context}\n\n{web_context}\n\n问题：{query}"
-)
+logger = logging.getLogger(__name__)
 
 
 class IntentSchema(BaseModel):
@@ -76,7 +50,7 @@ async def classify_node(state: GraphState) -> dict:
     try:
         structured = get_chat_model(temperature=0.0).with_structured_output(IntentSchema)
         parsed: IntentSchema = await structured.ainvoke(
-            [("system", INTENT_SYSTEM_PROMPT), ("user", query)]
+            [("system", prompt_service.get("intent_classifier")), ("user", query)]
         )
         intent = IntentResult(
             role=parsed.role,
@@ -183,16 +157,35 @@ async def generate_node(state: GraphState) -> dict:
     context, web_context = _format_context(
         state.get("docs", []), state.get("web_docs", [])
     )
+
+    # 优雅降级：LLM 不可用时返回可读提示，而不是抛 500 给前端
+    if not is_llm_configured():
+        return {
+            "answer": (
+                "⚠️ 未配置 LLM API Key，无法生成回答。"
+                "请在 backend/.env 中设置 DEEPSEEK_API_KEY 后重启服务。"
+            ),
+            "needs_clarification": False,
+        }
+
     prompt = ChatPromptTemplate.from_messages(
-        [("system", ANSWER_SYSTEM_PROMPT), ("user", ANSWER_USER_TEMPLATE)]
+        [
+            ("system", prompt_service.get("answer_generator")),
+            ("user", ANSWER_USER_TEMPLATE),
+        ]
     )
     chain = prompt | get_chat_model() | StrOutputParser()
-    answer = await chain.ainvoke(
-        {
-            "role_prompt": ROLE_PROMPTS.get(intent.role, ROLE_PROMPTS["user"]),
-            "context": context,
-            "web_context": web_context,
-            "query": state["query"],
-        }
-    )
+    try:
+        answer = await chain.ainvoke(
+            {
+                "role_prompt": ROLE_PROMPTS.get(intent.role, ROLE_PROMPTS["user"]),
+                "context": context,
+                "web_context": web_context,
+                "query": state["query"],
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("回答生成失败 query=%s", state.get("query"), exc_info=True)
+        answer = f"⚠️ 生成回答失败（{type(exc).__name__}）。请检查 LLM 配置与网络连通性。"
+
     return {"answer": answer, "needs_clarification": False}

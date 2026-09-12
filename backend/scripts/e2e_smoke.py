@@ -16,9 +16,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 
 from app.main import app  # noqa: E402
 from app.middleware.auth import create_access_token  # noqa: E402
+from app.services.prompt_service import prompt_service  # noqa: E402
 from app.services.storage import db  # noqa: E402
 
 
@@ -211,6 +213,138 @@ def main() -> int:
         headers=admin_auth,
     )
     ok &= check(resp.status_code == 200, "文档删除")
+
+    # ---------- 10) 管理员接口 ----------
+    ok &= check(
+        client.get("/api/admin/users").status_code == 401, "无 token 访问管理员接口 → 401"
+    )
+    ok &= check(
+        client.get("/api/admin/users", headers=auth).status_code == 403,
+        "user 角色访问管理员接口 → 403",
+    )
+
+    resp = client.get("/api/admin/users", headers=admin_auth)
+    ok &= check(resp.status_code == 200, "admin 读取用户列表")
+    users = resp.json().get("users", [])
+    ok &= check(
+        any(u["username"] == username and "session_count" in u for u in users),
+        "用户列表含 session_count（活跃度）",
+    )
+
+    resp = client.get(
+        "/api/admin/behavior-logs", params={"limit": 20}, headers=admin_auth
+    )
+    ok &= check(
+        resp.status_code == 200 and len(resp.json()["logs"]) > 0, "admin 读取行为日志"
+    )
+
+    # 提示词：覆盖 → 版本递增 → 历史 → 回滚 → 恢复默认
+    prompt_key = "answer_generator"
+
+    # 测试隔离：清理该 key 的覆盖与历史，避免多次运行累积导致断言失真
+    cleanup = db.get_session()
+    try:
+        cleanup.execute(
+            text("DELETE FROM prompt_history WHERE key = :k"), {"k": prompt_key}
+        )
+        cleanup.execute(
+            text("DELETE FROM system_prompts WHERE key = :k"), {"k": prompt_key}
+        )
+        cleanup.commit()
+    finally:
+        cleanup.close()
+
+    resp = client.get("/api/admin/prompts", headers=admin_auth)
+    prompts = {p["key"]: p for p in resp.json()["prompts"]}
+    ok &= check(
+        prompt_key in prompts and not prompts[prompt_key]["is_overridden"],
+        "提示词列表含默认项",
+    )
+
+    resp = client.put(
+        f"/api/admin/prompts/{prompt_key}",
+        json={"content": "E2E 覆盖提示词 v1"},
+        headers=admin_auth,
+    )
+    ok &= check(
+        resp.status_code == 200 and resp.json()["version"] == 1, "提示词覆盖成功(v=1)"
+    )
+    ok &= check(
+        prompt_service.get(prompt_key) == "E2E 覆盖提示词 v1", "提示词热更新立即生效"
+    )
+
+    resp = client.put(
+        f"/api/admin/prompts/{prompt_key}",
+        json={"content": "E2E 覆盖提示词 v2"},
+        headers=admin_auth,
+    )
+    ok &= check(resp.json()["version"] == 2, "再次覆盖 version=2")
+
+    resp = client.get(f"/api/admin/prompts/{prompt_key}/history", headers=admin_auth)
+    ok &= check(len(resp.json()["history"]) == 2, "提示词版本历史有 2 条")
+
+    resp = client.post(
+        f"/api/admin/prompts/{prompt_key}/rollback",
+        json={"version": 1},
+        headers=admin_auth,
+    )
+    ok &= check(
+        resp.json()["version"] == 3
+        and prompt_service.get(prompt_key) == "E2E 覆盖提示词 v1",
+        "回滚到 v1 生效（并产生新版本 v3）",
+    )
+
+    resp = client.post(f"/api/admin/prompts/{prompt_key}/reset", headers=admin_auth)
+    ok &= check(resp.json()["is_overridden"] is False, "提示词恢复默认")
+    ok &= check(
+        prompt_service.get(prompt_key) != "E2E 覆盖提示词 v1",
+        "恢复默认后不再返回覆盖内容",
+    )
+
+    # 对话查看与摘要
+    audit_sid = f"s_audit_{suffix}"
+    client.post(
+        "/api/sessions",
+        json={
+            "id": audit_sid,
+            "title": "待审计会话",
+            "messages": [
+                {"role": "user", "content": "六类网线怎么选"},
+                {"role": "assistant", "content": "建议按带宽与预算选择"},
+            ],
+        },
+        headers=auth,
+    )
+    resp = client.get("/api/admin/conversations", headers=admin_auth)
+    ok &= check(
+        audit_sid in [c["id"] for c in resp.json()["conversations"]],
+        "管理员可见任意用户会话",
+    )
+
+    resp = client.get(f"/api/admin/conversations/{audit_sid}", headers=admin_auth)
+    ok &= check(
+        resp.status_code == 200 and len(resp.json()["messages"]) == 2,
+        "管理员读取会话详情",
+    )
+    ok &= check(resp.json()["username"] == username, "会话详情含归属用户名")
+
+    resp = client.post(
+        f"/api/admin/conversations/{audit_sid}/summary", headers=admin_auth
+    )
+    # 摘要依赖 LLM：区分「成功 / 未配置 Key / 上游不可达」三种明确结果，
+    # 但不接受 500（未处理异常）—— 这本身就是错误处理是否到位的检验
+    if resp.status_code == 200:
+        ok &= check(bool(resp.json().get("summary")), "管理员生成会话摘要")
+    elif resp.status_code == 503:
+        ok &= check(True, "摘要接口：未配置 LLM API Key → 503（明确拒绝）")
+    elif resp.status_code == 502:
+        ok &= check(True, "摘要接口：LLM 上游不可达 → 502（明确降级，非未处理异常）")
+    else:
+        ok &= check(
+            False, f"摘要接口返回未预期状态 {resp.status_code}: {resp.text[:120]}"
+        )
+
+    client.delete(f"/api/sessions/{audit_sid}", headers=auth)
 
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1

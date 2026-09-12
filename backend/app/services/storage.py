@@ -71,6 +71,18 @@ _SQLITE_STATEMENTS = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_behavior_user "
     "ON user_behavior_logs (user_id, created_at)",
+    """
+    CREATE TABLE IF NOT EXISTS prompt_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        updated_by TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_prompt_history_key "
+    "ON prompt_history (key, version)",
 ]
 
 _POSTGRES_STATEMENTS = [
@@ -133,6 +145,18 @@ _POSTGRES_STATEMENTS = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_behavior_user "
     "ON user_behavior_logs (user_id, created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS prompt_history (
+        id BIGSERIAL PRIMARY KEY,
+        key VARCHAR(64) NOT NULL,
+        version INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        updated_by VARCHAR(64),
+        created_at TIMESTAMP DEFAULT NOW()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_prompt_history_key "
+    "ON prompt_history (key, version)",
 ]
 
 

@@ -1,0 +1,189 @@
+# backend/app/services/prompt_service.py
+"""系统提示词服务：管理员可覆盖默认提示词，支持版本历史与回滚。
+
+读取策略：DB 优先，缺失则回退 `core/prompts.py` 的默认值 —— 保证首次部署（表为空）
+也能正常工作，且「恢复默认」只需删除覆盖记录。
+
+不引入进程内缓存：避免多进程/多实例下的缓存一致性问题，
+SQLite 与 PostgreSQL 的单次主键查询开销可忽略。
+"""
+from sqlalchemy import text
+
+from app.core.prompts import DEFAULT_PROMPTS
+from app.services.storage import db
+
+
+class PromptService:
+    def get(self, key: str) -> str:
+        """取当前生效内容（覆盖优先，否则默认值）。"""
+        session = db.get_session()
+        try:
+            row = session.execute(
+                text("SELECT content FROM system_prompts WHERE key = :k"), {"k": key}
+            ).first()
+        finally:
+            session.close()
+
+        if row is not None:
+            return row._mapping["content"]
+        return DEFAULT_PROMPTS.get(key, "")
+
+    def get_all(self) -> list[dict]:
+        """列出全部提示词（含是否有覆盖、当前版本）。"""
+        session = db.get_session()
+        try:
+            rows = session.execute(
+                text("""
+                    SELECT key, content, version, updated_by, updated_at
+                    FROM system_prompts
+                """)
+            ).fetchall()
+        finally:
+            session.close()
+
+        overrides = {r._mapping["key"]: r._mapping for r in rows}
+
+        result: list[dict] = []
+        for key, default_content in DEFAULT_PROMPTS.items():
+            override = overrides.pop(key, None)
+            if override is None:
+                result.append(
+                    {
+                        "key": key,
+                        "content": default_content,
+                        "default_content": default_content,
+                        "version": 0,
+                        "updated_by": None,
+                        "updated_at": None,
+                        "is_overridden": False,
+                    }
+                )
+            else:
+                result.append(
+                    {
+                        "key": key,
+                        "content": override["content"],
+                        "default_content": default_content,
+                        "version": override["version"],
+                        "updated_by": override["updated_by"],
+                        "updated_at": str(override["updated_at"]),
+                        "is_overridden": True,
+                    }
+                )
+
+        # 历史遗留的自定义 key（不在默认集合中）也一并返回，避免管理端「看不到」
+        for key, override in overrides.items():
+            result.append(
+                {
+                    "key": key,
+                    "content": override["content"],
+                    "default_content": None,
+                    "version": override["version"],
+                    "updated_by": override["updated_by"],
+                    "updated_at": str(override["updated_at"]),
+                    "is_overridden": True,
+                }
+            )
+        return result
+
+    def update(self, key: str, content: str, updated_by: str | None) -> dict:
+        """保存提示词：写入当前值 + 追加版本快照，version 自增。"""
+        if not content or not content.strip():
+            raise ValueError("提示词内容不能为空")
+
+        session = db.get_session()
+        try:
+            existing = session.execute(
+                text("SELECT version FROM system_prompts WHERE key = :k"), {"k": key}
+            ).first()
+            version = int(existing._mapping["version"]) + 1 if existing else 1
+
+            if existing:
+                session.execute(
+                    text("""
+                        UPDATE system_prompts
+                        SET content = :c, version = :v, updated_by = :u,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE key = :k
+                    """),
+                    {"c": content, "v": version, "u": updated_by, "k": key},
+                )
+            else:
+                session.execute(
+                    text("""
+                        INSERT INTO system_prompts (key, content, version, updated_by, updated_at)
+                        VALUES (:k, :c, :v, :u, CURRENT_TIMESTAMP)
+                    """),
+                    {"k": key, "c": content, "v": version, "u": updated_by},
+                )
+
+            session.execute(
+                text("""
+                    INSERT INTO prompt_history (key, version, content, updated_by, created_at)
+                    VALUES (:k, :v, :c, :u, CURRENT_TIMESTAMP)
+                """),
+                {"k": key, "v": version, "c": content, "u": updated_by},
+            )
+            session.commit()
+        finally:
+            session.close()
+
+        return {"key": key, "content": content, "version": version}
+
+    def history(self, key: str, limit: int = 20) -> list[dict]:
+        session = db.get_session()
+        try:
+            rows = session.execute(
+                text("""
+                    SELECT version, content, updated_by, created_at
+                    FROM prompt_history
+                    WHERE key = :k
+                    ORDER BY version DESC LIMIT :lim
+                """),
+                {"k": key, "lim": limit},
+            ).fetchall()
+        finally:
+            session.close()
+
+        return [
+            {
+                "version": r._mapping["version"],
+                "content": r._mapping["content"],
+                "updated_by": r._mapping["updated_by"],
+                "created_at": str(r._mapping["created_at"]),
+            }
+            for r in rows
+        ]
+
+    def rollback(self, key: str, version: int, updated_by: str | None) -> dict:
+        """回滚到指定历史版本。回滚本身也产生一个新版本，保留审计链。"""
+        session = db.get_session()
+        try:
+            row = session.execute(
+                text("""
+                    SELECT content FROM prompt_history
+                    WHERE key = :k AND version = :v
+                """),
+                {"k": key, "v": version},
+            ).first()
+        finally:
+            session.close()
+
+        if row is None:
+            raise ValueError(f"版本 {version} 不存在")
+        return self.update(key, row._mapping["content"], updated_by)
+
+    def reset(self, key: str) -> dict:
+        """恢复默认：删除覆盖记录。"""
+        session = db.get_session()
+        try:
+            session.execute(
+                text("DELETE FROM system_prompts WHERE key = :k"), {"k": key}
+            )
+            session.commit()
+        finally:
+            session.close()
+        return {"key": key, "content": self.get(key), "is_overridden": False}
+
+
+prompt_service = PromptService()

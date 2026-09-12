@@ -10,6 +10,19 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from app.config.settings import settings
 
 
+def is_llm_configured() -> bool:
+    """就绪检查：必须与 get_chat_model 的 provider 分支保持一致。
+
+    注意不要写成「任一 Key 存在即可」—— 若 LLM_PROVIDER=deepseek 而只配了
+    CLAUDE_API_KEY，会通过检查却在真正调用时抛错。
+    """
+    if settings.llm_provider == "deepseek":
+        return bool(settings.deepseek_api_key)
+    if settings.llm_provider == "claude":
+        return bool(settings.claude_api_key)
+    return False
+
+
 @lru_cache(maxsize=4)
 def get_chat_model(temperature: float = 0.3) -> BaseChatModel:
     """按配置返回 LangChain ChatModel（带缓存）。"""

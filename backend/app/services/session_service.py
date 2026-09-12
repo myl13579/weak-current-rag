@@ -14,6 +14,16 @@ from sqlalchemy import text
 from app.services.storage import db, json_param
 
 
+def _parse_messages(value) -> list:
+    """SQLite 存 TEXT，PG 驱动直接返回 list —— 统一为 list。"""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return []
+    return value or []
+
+
 class SessionService:
     def save(self, session_id: str, user_id: str, title: str, messages: list) -> None:
         params = {
@@ -104,16 +114,10 @@ class SessionService:
         if row is None:
             return None
         m = row._mapping
-        messages = m["messages"]
-        if isinstance(messages, str):
-            try:
-                messages = json.loads(messages)
-            except (TypeError, ValueError):
-                messages = []
         return {
             "id": m["id"],
             "title": m["title"],
-            "messages": messages or [],
+            "messages": _parse_messages(m["messages"]),
             "created_at": str(m["created_at"]),
             "updated_at": str(m["updated_at"]),
         }
@@ -129,6 +133,69 @@ class SessionService:
             return (result.rowcount or 0) > 0
         finally:
             session.close()
+
+
+    # ---------- 管理员视图（仅由 /api/admin/* 调用，需 admin 权限） ----------
+
+    def list_all(self, limit: int = 100, user_id: str | None = None) -> list[dict]:
+        """跨用户列出会话（含用户名），可按用户过滤。"""
+        sql = """
+            SELECT s.id, s.user_id, u.username, s.title, s.updated_at
+            FROM chat_sessions s
+            LEFT JOIN users u ON u.id = s.user_id
+        """
+        params: dict = {"lim": limit}
+        if user_id:
+            sql += " WHERE s.user_id = :uid"
+            params["uid"] = user_id
+        sql += " ORDER BY s.updated_at DESC LIMIT :lim"
+
+        session = db.get_session()
+        try:
+            rows = session.execute(text(sql), params).fetchall()
+        finally:
+            session.close()
+
+        return [
+            {
+                "id": r._mapping["id"],
+                "user_id": r._mapping["user_id"],
+                "username": r._mapping["username"],
+                "title": r._mapping["title"],
+                "updated_at": str(r._mapping["updated_at"]),
+            }
+            for r in rows
+        ]
+
+    def get_any(self, session_id: str) -> dict | None:
+        """读取任意会话（不校验所有权，仅供 admin 接口）。"""
+        session = db.get_session()
+        try:
+            row = session.execute(
+                text("""
+                    SELECT s.id, s.user_id, u.username, s.title, s.messages,
+                           s.created_at, s.updated_at
+                    FROM chat_sessions s
+                    LEFT JOIN users u ON u.id = s.user_id
+                    WHERE s.id = :id
+                """),
+                {"id": session_id},
+            ).first()
+        finally:
+            session.close()
+
+        if row is None:
+            return None
+        m = row._mapping
+        return {
+            "id": m["id"],
+            "user_id": m["user_id"],
+            "username": m["username"],
+            "title": m["title"],
+            "messages": _parse_messages(m["messages"]),
+            "created_at": str(m["created_at"]),
+            "updated_at": str(m["updated_at"]),
+        }
 
 
 session_service = SessionService()

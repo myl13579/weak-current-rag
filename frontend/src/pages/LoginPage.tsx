@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button, Card, Form, Input, Tabs, Typography, message } from 'antd';
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
 import { login, register } from '../api/auth';
+import { setCurrentUser } from '../auth/user';
 
 const { Title, Text } = Typography;
 
@@ -21,13 +22,18 @@ export const LoginPage: React.FC = () => {
   const handleSubmit = async (values: FormValues) => {
     setLoading(true);
     try {
-      if (tab === 'login') {
-        await login(values.username, values.password);
-        message.success('登录成功');
-      } else {
-        await register(values.username, values.password, values.nickname);
-        message.success('注册成功，已自动登录');
-      }
+      const user =
+        tab === 'login'
+          ? await login(values.username, values.password)
+          : await register(values.username, values.password, values.nickname);
+      // 同步保存当前用户信息（角色用于菜单渲染，仅 UI 层）
+      setCurrentUser({
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        nickname: user.nickname,
+      });
+      message.success(tab === 'login' ? '登录成功' : '注册成功，已自动登录');
       // 跳转后 ChatPage 重新挂载，WebSocket 会带上新 token 建立连接
       navigate('/', { replace: true });
     } catch (err) {

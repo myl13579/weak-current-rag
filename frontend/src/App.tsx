@@ -8,7 +8,9 @@ import { ChatPage } from './pages/ChatPage';
 import { KnowledgePage } from './pages/KnowledgePage';
 import { HistoryPage } from './pages/HistoryPage';
 import { LoginPage } from './pages/LoginPage';
+import { AdminPage } from './pages/AdminPage';
 import { isAuthenticated } from './auth/token';
+import { isAdmin as isCurrentUserAdmin } from './auth/user';
 
 // 全局样式
 import './styles/theme.css';
@@ -16,13 +18,19 @@ import './styles/chat.css';
 import './styles/layout.css';
 
 /**
- * 路由门卫：/login 直接渲染登录页，其余路径未登录则重定向。
- * 置于 BrowserRouter 内以便读取 location。
+ * 路由门卫：
+ * - /login 直接渲染
+ * - /admin 仅 admin 角色可访问
+ * - 其余路径需登录
  */
 const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   if (location.pathname === '/login') return <LoginPage />;
-  return isAuthenticated() ? <>{children}</> : <Navigate to="/login" replace />;
+  if (!isAuthenticated()) return <Navigate to="/login" replace />;
+  if (location.pathname.startsWith('/admin') && !isCurrentUserAdmin()) {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
 };
 
 const App: React.FC = () => (
@@ -45,6 +53,8 @@ const App: React.FC = () => (
               <Route path="/" element={<ChatPage />} />
               <Route path="/knowledge" element={<KnowledgePage />} />
               <Route path="/history" element={<HistoryPage />} />
+              <Route path="/admin" element={<AdminPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Layout>
         </AuthGate>
