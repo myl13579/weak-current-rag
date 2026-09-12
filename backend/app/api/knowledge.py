@@ -6,7 +6,7 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
 from app.tools.doc_parser import DocParserTool
 from app.services.embedding import embedding_service
 from app.services.storage import db
-from app.middleware.auth import verify_token
+from app.middleware.auth import require_role
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 parser = DocParserTool()
@@ -18,6 +18,7 @@ async def upload_document(
     strategy: str = Form("paragraph"),
     chunk_size: int = Form(1024),
     chunk_overlap: int = Form(128),
+    _user: dict = Depends(require_role("admin")),
 ):
     """上传文档并自动解析索引"""
     os.makedirs("uploads", exist_ok=True)
@@ -100,7 +101,7 @@ async def list_documents():
 
 
 @router.delete("/delete")
-async def delete_document(filename: str, _user=Depends(verify_token)):
+async def delete_document(filename: str, _user: dict = Depends(require_role("admin"))):
     """删除文档、向量及已上传的文件"""
     session = db.get_session()
     try:
