@@ -215,6 +215,17 @@ weak-current-rag/
 > ✅ 已完成（M5/M6）：对话记忆（checkpointer）、RAGAS 评估体系（`scripts/evaluate_ragas.py`）、
 > LangSmith 可观测性（`LANGSMITH_*` 环境变量）、权限体系、安全加固（C1-C4 / H1-H5 / M1-M7）。
 
+## 项目文档
+
+| 文档 | 内容 |
+|------|------|
+| [接口文档](docs/api.md) | 全部 REST/WS 端点、请求响应示例、错误码 |
+| [数据库设计](docs/database.md) | 7 张表结构、ER 关系、双后端方言适配 |
+| [部署手册](docs/deployment.md) | 零依赖本地部署 + 生产部署 + 常见问题 |
+| [运维手册](docs/operations.md) | 监控、故障排查、安全运维、备份恢复 |
+| [WebSocket 协议](docs/ws-protocol.md) | 帧格式、时序、关闭码、重连 |
+| [迁移计划](docs/langchain-migration-plan.md) | LangChain/LangGraph 迁移的完整规划与进度 |
+
 ## License
 
 MIT License

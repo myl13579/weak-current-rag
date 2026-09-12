@@ -1,0 +1,170 @@
+# 接口文档（API Reference）
+
+> 更新时间：2026-09-12 ｜ 适用版本：v2.1（M6 增强收尾后）
+
+## 1. 认证方式
+
+除公开接口外，所有接口需携带 JWT：
+
+```
+Authorization: Bearer <token>
+```
+
+- token 由 `/api/auth/login` 或 `/api/auth/register` 返回，有效期默认 30 分钟（`ACCESS_TOKEN_EXPIRE_MINUTES`）。
+- 角色字段 `role` 写入 JWT：`admin`（管理员）｜ `user`（普通用户）。
+- WebSocket 认证不走 header，而是连接后首帧 `auth` 消息（见 `docs/ws-protocol.md`）。
+
+## 2. 端点总览
+
+### 认证
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| POST | `/api/auth/register` | 公开 | 注册（仅创建普通用户，不接受 role 参数防提权） |
+| POST | `/api/auth/login` | 公开 | 登录，返回 token + user |
+
+### 用户
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| GET | `/api/user/profile` | 登录 | 获取个人资料 |
+| PUT | `/api/user/profile` | 登录 | 修改昵称/密码 |
+| POST | `/api/user/avatar` | 登录 | 上传头像（jpg/png/webp，≤2MB，魔术字节校验） |
+
+### 会话
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| GET | `/api/sessions` | 登录 | 会话列表（不含消息体） |
+| POST | `/api/sessions` | 登录 | 保存会话（幂等 UPSERT） |
+| GET | `/api/sessions/{id}` | 登录 | 会话详情（含消息） |
+| DELETE | `/api/sessions/{id}` | 登录 | 删除会话（IDOR 防护：仅本人） |
+
+### 问答
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| POST | `/api/chat/ask` | 登录 | 非流式问答（`query`/`role`/`session_id`） |
+| GET | `/api/chat/stream` | 登录 | SSE 流式问答 |
+| WS | `/ws/chat` | 首帧认证 | WebSocket 流式问答（主链路） |
+
+### 知识库
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| POST | `/api/knowledge/upload` | admin | 上传文档（pdf/docx/doc/txt/md，≤20MB） |
+| GET | `/api/knowledge/list` | 登录 | 文档列表（按文件名聚合） |
+| DELETE | `/api/knowledge/delete?filename=` | admin | 删除文档 + 向量 + 物理文件 |
+
+### 管理员
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| GET | `/api/admin/users` | admin | 用户列表（含会话数） |
+| GET | `/api/admin/behavior-logs` | admin | 行为日志（可按 user_id 过滤） |
+| GET | `/api/admin/prompts` | admin | 提示词列表 |
+| PUT | `/api/admin/prompts/{key}` | admin | 更新提示词（产生新版本） |
+| GET | `/api/admin/prompts/{key}/history` | admin | 提示词版本历史 |
+| POST | `/api/admin/prompts/{key}/rollback` | admin | 回滚到指定版本 |
+| POST | `/api/admin/prompts/{key}/reset` | admin | 恢复默认值 |
+| GET | `/api/admin/conversations` | admin | 跨用户会话列表 |
+| GET | `/api/admin/conversations/{id}` | admin | 任意会话详情 |
+| POST | `/api/admin/conversations/{id}/summary` | admin | LLM 生成会话摘要（只读返回，不落库） |
+
+### 其他
+
+| 方法 | 路径 | 权限 | 说明 |
+|------|------|------|------|
+| GET | `/api/health` | 公开 | 健康检查 |
+
+## 3. 请求/响应示例
+
+### 登录
+
+```http
+POST /api/auth/login
+Content-Type: application/json
+
+{"username": "admin", "password": "Your-Str0ng-Pass"}
+```
+
+```json
+200 OK
+{
+  "token": "eyJhbGciOiJIUzI1NiIs...",
+  "user": {"id": "abc123", "username": "admin", "role": "admin", "nickname": "admin"}
+}
+```
+
+### 注册（重复用户名 → 400，弱密码 → 400）
+
+```http
+POST /api/auth/register
+{"username": "zhangsan", "password": "Passw0rd!", "nickname": "张三"}
+```
+
+### 非流式问答
+
+```http
+POST /api/chat/ask
+Authorization: Bearer <token>
+
+{"query": "综合布线包含哪些子系统？", "role": "user", "session_id": "sess-1"}
+```
+
+```json
+200 OK
+{
+  "answer": "综合布线系统通常包含工作区、水平、垂直干线、设备间、管理间和建筑群六个子系统。",
+  "references": [{"id": "chunk_xxx_0", "source": "本地知识库", "filename": "01-综合布线.md", "score": 0.86}],
+  "intent": {"role": "user", "intent_type": "query", "confidence": 0.92},
+  "from_web": false,
+  "needs_clarification": false
+}
+```
+
+### 上传文档
+
+```http
+POST /api/knowledge/upload
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+file=规范.pdf & strategy=paragraph & chunk_size=1024 & chunk_overlap=128
+```
+
+```json
+200 OK
+{"status": "success", "chunks": 42, "filename": "规范.pdf", "strategy": "paragraph"}
+```
+
+### 更新提示词
+
+```http
+PUT /api/admin/prompts/answer_generator
+Authorization: Bearer <token>
+
+{"content": "你是弱电助手，回答时……"}
+```
+
+```json
+200 OK
+{"key": "answer_generator", "version": 3, "is_default": false}
+```
+
+## 4. 错误码约定
+
+| 状态码 | 含义 |
+|--------|------|
+| 400 | 参数校验失败 / 非法文件类型 / 弱密码 / 重复用户名 |
+| 401 | 未认证 / token 无效或过期 |
+| 403 | 权限不足（如普通用户访问 admin 接口） |
+| 404 | 资源不存在（会话、文档、用户） |
+| 429 | 触发限流（20 次/分钟，`Retry-After` 头给出等待秒数） |
+| 500 | 服务器内部错误（生产环境不泄露内部细节） |
+| 502 | 上游 LLM 调用失败（摘要接口） |
+| 503 | 未配置 LLM API Key（摘要/生成） |
+
+## 5. WebSocket 协议
+
+详见 [`docs/ws-protocol.md`](./ws-protocol.md)。帧类型：客户端 `auth/message/cancel/ping`，服务端 `auth_ok/token/done/cancelled/error/pong`。
