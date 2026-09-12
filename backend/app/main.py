@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config.settings import settings
 from app.api.chat import router as chat_router
 from app.api.knowledge import router as knowledge_router
+from app.api.ws import router as ws_router
 
 app = FastAPI(
     title=settings.app_name,
@@ -20,6 +21,7 @@ app.add_middleware(
 
 app.include_router(chat_router)
 app.include_router(knowledge_router)
+app.include_router(ws_router)
 
 
 @app.middleware("http")
@@ -27,7 +29,9 @@ async def security_headers(request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Content-Security-Policy"] = "default-src 'self'"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; connect-src 'self' ws: wss:"
+    )
     return response
 
 

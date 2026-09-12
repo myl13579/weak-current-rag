@@ -1,90 +1,73 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useChatStore } from '../store/chatStore';
+import type { ChatMessage } from '../types';
+import { ChatSocket } from '../ws/client';
 
 /**
- * SSE 流式对话 Hook
- * 使用 Zustand 全局状态，切换页面不丢失对话
+ * WebSocket 流式对话 Hook（M4）
+ *
+ * 连接生命周期与组件挂载绑定；对话状态放在 Zustand，切换页面不丢失。
+ * 断线重连、心跳由 ChatSocket 内部负责。
  */
 export function useChatStream() {
-  const {
-    sessions, activeSessionId, loading, role, setRole,
-    createSession, switchSession, deleteSession,
-    setLoading, addUserMessage, addAssistantPlaceholder,
-    appendToLastMessage, finalizeLastMessage,
-  } = useChatStore();
+  const sessions = useChatStore(s => s.sessions);
+  const activeSessionId = useChatStore(s => s.activeSessionId);
+  const loading = useChatStore(s => s.loading);
+  const role = useChatStore(s => s.role);
+  const setRole = useChatStore(s => s.setRole);
+  const createSession = useChatStore(s => s.createSession);
+  const switchSession = useChatStore(s => s.switchSession);
+  const deleteSession = useChatStore(s => s.deleteSession);
+  const setLoading = useChatStore(s => s.setLoading);
+
+  const socketRef = useRef<ChatSocket | null>(null);
+
+  useEffect(() => {
+    const socket = new ChatSocket({
+      onToken: text => useChatStore.getState().appendToLastMessage(text),
+      onDone: frame =>
+        useChatStore
+          .getState()
+          .finalizeLastMessage(frame.answer, frame.references as ChatMessage['references']),
+      onCancelled: () => useChatStore.getState().setLoading(false),
+      onError: message => {
+        const store = useChatStore.getState();
+        store.finalizeLastMessage(`❌ ${message}`, []);
+        store.setLoading(false);
+      },
+    });
+    socketRef.current = socket;
+    socket.connect();
+    return () => {
+      socket.close();
+      socketRef.current = null;
+    };
+  }, []);
 
   const activeSession = activeSessionId
     ? sessions.find(s => s.id === activeSessionId) ?? null
     : null;
 
-  const sendMessage = useCallback(async (content: string) => {
-    if (!content.trim() || loading) return;
+  const sendMessage = useCallback((content: string) => {
+    const text = content.trim();
+    const store = useChatStore.getState();
+    if (!text || store.loading) return;
 
-    // 如果没有活跃会话，自动创建一个
-    let sessionId = activeSessionId;
-    if (!sessionId) {
-      sessionId = createSession();
-    }
+    if (!store.activeSessionId) store.createSession();
+    store.addUserMessage(text);
+    store.addAssistantPlaceholder();
+    store.setLoading(true);
+    socketRef.current?.ask(text, store.role);
+  }, []);
 
-    useChatStore.getState().addUserMessage(content.trim());
-    const assistantId = useChatStore.getState().addAssistantPlaceholder();
-    setLoading(true);
-
-    const params = new URLSearchParams({ query: content.trim(), role });
-    const url = `/api/chat/stream?${params}`;
-
-    try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`SSE error: ${response.status}`);
-      if (!response.body) throw new Error('No response body');
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let fullContent = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const raw = JSON.parse(line.slice(6));
-              if (raw.token !== undefined) {
-                fullContent += raw.token;
-                appendToLastMessage(raw.token);
-              }
-              if (raw.answer !== undefined) {
-                fullContent = raw.answer;
-                finalizeLastMessage(raw.answer, raw.references || []);
-              }
-            } catch {
-              // 忽略解析错误
-            }
-          }
-        }
-      }
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : '未知错误';
-      finalizeLastMessage(
-        `❌ 请求出错: ${errMsg}。请检查后端服务是否运行。`,
-        [],
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [activeSessionId, loading, role, createSession, setLoading]);
+  const cancel = useCallback(() => {
+    socketRef.current?.cancel();
+  }, []);
 
   const clearMessages = useCallback(() => {
-    if (activeSessionId) {
-      deleteSession(activeSessionId);
-    }
-  }, [activeSessionId, deleteSession]);
+    const id = useChatStore.getState().activeSessionId;
+    if (id) useChatStore.getState().deleteSession(id);
+  }, []);
 
   return {
     messages: activeSession?.messages ?? [],
@@ -92,6 +75,7 @@ export function useChatStream() {
     role,
     setRole,
     sendMessage,
+    cancel,
     clearMessages,
     // 会话管理
     sessions,

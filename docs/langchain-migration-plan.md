@@ -6,6 +6,7 @@
 > v1.2 变更：落地 M1 + M3（LangChain 接入层 / LangGraph 编排层），commit `b85068b`
 > v1.3 变更：落地 M2（LangChain 检索层）；**S1 决策确定：全量 WebSocket + wss 加密**
 > v1.4 变更：修复安全 Critical C1–C4
+> v1.5 变更：落地 M4（WebSocket 全量 + wss）
 >
 > **实施进度**
 > - ✅ M1 接入层：`services/llm_factory.py`（ChatOpenAI/ChatAnthropic 统一接入）+ 意图分类 `with_structured_output`
@@ -13,8 +14,9 @@
 > - ✅ M3 编排层：`core/state.py` + `core/nodes.py` + `core/graph.py`（StateGraph 六节点 + 两条条件边）
 > - ✅ 兼容门面：`orchestrator.py` 委托 graph，对外 API 契约不变
 > - ✅ **安全 Critical（C1–C4）**：生产态弱密钥/弱凭证拒绝启动；`verify_token` 无凭证 401；上传/删除接口 `require_role("admin")`；配套 `scripts/issue_token.py`（无 HTTP 后门）
-> - ✅ 冒烟验证：`verify_migration.py` 17/17、`verify_security.py` 9/9 通过；`app.main` 导入成功（7 条路由）
-> - ⬜ M4 WebSocket（全量 + wss）｜⬜ M5 权限体系｜⬜ M6 增强收尾
+> - ✅ **M4 WebSocket**：`api/ws.py`（首帧认证 / 心跳 / 任务级取消 / ConnectionManager）+ 前端 `ws/client.ts`（指数退避重连）+ CSP 放行 `ws: wss:`；协议见 `docs/ws-protocol.md`
+> - ✅ 冒烟验证：`verify_migration.py` 17/17、`verify_security.py` 9/9、`verify_ws.py` 7/7；前端 `tsc --noEmit` 通过
+> - ⬜ M5 权限体系｜⬜ M6 增强收尾
 >
 > **M2 实现选择说明**：未直接改用 `langchain-postgres.PGVector`（其 `collection_id/cmetadata` schema 与现有 `documents` 表不兼容），改为把已验证的 SQL 工具包装为 LangChain `BaseRetriever`，零迁移成本且行为可对齐。
 >
