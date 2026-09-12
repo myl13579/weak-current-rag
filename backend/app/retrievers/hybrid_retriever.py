@@ -1,8 +1,5 @@
 # backend/app/retrievers/hybrid_retriever.py
-"""混合检索器工厂：多策略 -> EnsembleRetriever(RRF) -> 重排压缩。
-
-替代原手写 RRF（tools/hybrid_search.py），改用 LangChain 官方实现。
-"""
+"""混合检索器工厂：多策略 -> EnsembleRetriever(RRF) -> 重排压缩。"""
 from langchain_classic.retrievers import (
     ContextualCompressionRetriever,
     EnsembleRetriever,

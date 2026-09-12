@@ -16,8 +16,7 @@ from pydantic import BaseModel, Field
 from app.config.settings import settings
 from app.core.intent_classifier import IntentClassifier
 from app.core.knowledge_router import KnowledgeRouter
-from app.core.prompts import ANSWER_USER_TEMPLATE, CLARIFY_MESSAGE
-from app.core.response_builder import ROLE_PROMPTS
+from app.core.prompts import ANSWER_USER_TEMPLATE, CLARIFY_MESSAGE, ROLE_PROMPTS
 from app.core.retriever_agent import RetrieverAgent
 from app.core.state import GraphState
 from app.models.schemas import Document, IntentResult
