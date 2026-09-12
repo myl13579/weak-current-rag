@@ -1,8 +1,20 @@
 # weak-current-rag 迁移 LangChain/LangGraph 开发计划
 
-> 版本：v1.1　|　日期：2026-09-12　|　状态：待评审
+> 版本：v1.3　|　日期：2026-09-12　|　状态：实施中
 > 迁移策略：**渐进式**（保留数据库 / Embedding / 前端框架，替换编排层、接入层，并新增权限与实时通信）
 > v1.1 变更：新增 WebSocket 通信、前后端解耦、管理员/普通用户权限体系
+> v1.2 变更：落地 M1 + M3（LangChain 接入层 / LangGraph 编排层），commit `b85068b`
+> v1.3 变更：落地 M2（LangChain 检索层）；**S1 决策确定：全量 WebSocket + wss 加密**
+>
+> **实施进度**
+> - ✅ M1 接入层：`services/llm_factory.py`（ChatOpenAI/ChatAnthropic 统一接入）+ 意图分类 `with_structured_output`
+> - ✅ M2 检索层：新增 `retrievers/`（ToolRetriever / RerankCompressor / build_hybrid_retriever），用官方 `EnsembleRetriever` 替换手写 RRF
+> - ✅ M3 编排层：`core/state.py` + `core/nodes.py` + `core/graph.py`（StateGraph 六节点 + 两条条件边）
+> - ✅ 兼容门面：`orchestrator.py` 委托 graph，对外 API 契约不变
+> - ✅ 冒烟验证：`scripts/verify_migration.py` 17/17 通过；`app.main` 导入成功（7 条路由）
+> - ⬜ M4 WebSocket（全量 + wss）｜⬜ M5 权限体系｜⬜ M6 增强收尾
+>
+> **M2 实现选择说明**：未直接改用 `langchain-postgres.PGVector`（其 `collection_id/cmetadata` schema 与现有 `documents` 表不兼容），改为把已验证的 SQL 工具包装为 LangChain `BaseRetriever`，零迁移成本且行为可对齐。
 
 ---
 
@@ -80,6 +92,12 @@
 ### 3.1 WebSocket 实时通信方案
 
 **选型**：FastAPI 原生 WebSocket（`from fastapi import WebSocket`），前端原生 `WebSocket` API。不引入 socket.io（其协议与 FastAPI 原生不兼容，需额外适配层）。
+
+**S1 决策（2026-09-12 已确定）**：对话链路**全量使用 WebSocket**，并强制 **wss（TLS 加密）**：
+- 生产环境经反向代理（Nginx）终止 TLS，`/ws/chat` 对外暴露为 `wss://`；
+- 开发环境允许 `ws://localhost`；CSP 需同时放行 `ws:` 与 `wss:`（见 8.1 的 M1 项）；
+- token 仍走首帧 `auth` 消息，叠加 wss 加密避免明文链路泄露；
+- 因采用全量 WebSocket，S2 的健壮性措施（心跳/指数退避重连/幂等键）**由可选升级为 M4 必做项**。
 
 **消息协议（JSON 帧）**：
 
@@ -256,7 +274,7 @@ chat_sessions (已有表，改造：新增 user_id 外键)
 | **M1 接入层替换** | LLM 换 LangChain，意图分类改结构化输出 | T1–T4 通过，`/ask` 与旧版一致 |
 | **M2 检索层替换** | PGVector + BM25 + Ensemble + Rerank | T5–T9 通过，top-k 重合度 ≥ 90% |
 | **M3 编排层替换** | StateGraph 取代 Orchestrator | T8–T9 通过，流式行为一致 |
-| **M4 WebSocket 化** | `/ws/chat` + 心跳/重连，前端接入 | T10–T13 通过 |
+| **M4 WebSocket 化** | `/ws/chat`（全量 + wss）+ 心跳 / 指数退避重连 / 幂等键；Nginx 终止 TLS | T10–T13 通过，`wss://` 握手成功 |
 | **M5 解耦与权限** | 用户表/RBAC/提示词/行为日志/会话/资料，前后端分层 | T14–T21 通过 |
 | **M6 增强收尾** | 对话记忆 + LangSmith + RAGAS，README/版本更新 | 全量回归 + `docker-compose up` 一键可跑 |
 
@@ -272,7 +290,9 @@ chat_sessions (已有表，改造：新增 user_id 外键)
 
 LLM 流式输出本质是**单向**的，真正需要双向的仅「取消生成」「未来多模态输入」两类场景。WebSocket 虽功能更强，但带来**心跳/重连/消息确认/代理穿透**四类额外复杂度，稳定性反而不如 SSE（EventSource 浏览器原生自动重连）。
 
-**建议**：主链路仍用 SSE 传 token（更轻、穿透代理/CDN 更强），仅当确需「用户主动取消」「双向信令」时，用 WebSocket 或 HTTP 做控制信道。若你坚持全量 WebSocket（如为面试展示实时能力），则务必落实 S2 的重连机制，否则不如 SSE。
+**建议**：主链路仍用 SSE 传 token（更轻、穿透代理/CDN 更强），仅当确需「用户主动取消」「双向信令」时，用 WebSocket 或 HTTP 做控制信道。
+
+> **决策（2026-09-12）**：已采纳**全量 WebSocket + wss 加密**。故 S2 的健壮性措施（心跳 / 指数退避重连 / 幂等键）**从「可选」提升为 M4 的必做项**。
 
 ### S2. WebSocket 必须配套的健壮性
 

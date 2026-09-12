@@ -10,12 +10,15 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
+from app.config.settings import settings
 from app.core.intent_classifier import IntentClassifier
 from app.core.knowledge_router import KnowledgeRouter
 from app.core.response_builder import ROLE_PROMPTS
 from app.core.retriever_agent import RetrieverAgent
 from app.core.state import GraphState
 from app.models.schemas import Document, IntentResult
+from app.retrievers.hybrid_retriever import build_hybrid_retriever
+from app.retrievers.tool_retriever import from_lc_document
 from app.services.llm_factory import get_chat_model
 
 CLARIFY_MESSAGE = (
@@ -105,8 +108,27 @@ def route_node(state: GraphState) -> dict:
 
 
 async def retrieve_node(state: GraphState) -> dict:
-    """阶段 3-4：混合检索 + 重排。"""
-    docs, needs_web = await _retriever.retrieve(state["query"], state["decision"])
+    """阶段 3-4：混合检索（EnsembleRetriever 加权 RRF）+ 重排（LangChain 组件）。"""
+    decision = state["decision"]
+    retriever = build_hybrid_retriever(
+        decision.search_strategies, decision.weights, k=settings.top_k
+    )
+    lc_docs = await retriever.ainvoke(state["query"])
+
+    docs: list[Document] = []
+    seen: set[str] = set()
+    for lc_doc in lc_docs:
+        doc = from_lc_document(lc_doc)
+        if doc.id in seen:
+            continue
+        seen.add(doc.id)
+        docs.append(doc)
+
+    if not docs:
+        return {"docs": [], "needs_web": True, "web_docs": []}
+
+    avg_score = sum(d.score for d in docs) / len(docs)
+    needs_web = decision.needs_web_search or avg_score < settings.drop_threshold
     return {"docs": docs, "needs_web": needs_web, "web_docs": []}
 
 
