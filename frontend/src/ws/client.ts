@@ -154,8 +154,8 @@ export class ChatSocket {
     }
   }
 
-  ask(query: string, role: string): void {
-    this.send({ type: 'message', query, role });
+  ask(query: string, role: string, sessionId?: string): void {
+    this.send({ type: 'message', query, role, session_id: sessionId ?? null });
   }
 
   cancel(): void {

@@ -17,16 +17,20 @@ class ChatRequest(BaseModel):
 @router.post("/ask")
 async def ask_question(req: ChatRequest):
     """非流式问答"""
-    result = await orchestrator.answer(req.query, user_role=req.role)
+    result = await orchestrator.answer(
+        req.query, user_role=req.role, session_id=req.session_id
+    )
     return result
 
 
 @router.get("/stream")
-async def stream_answer(query: str, role: str | None = None):
+async def stream_answer(query: str, role: str | None = None, session_id: str | None = None):
     """真正的 LLM 流式问答 SSE"""
 
     async def event_generator():
-        async for chunk in orchestrator.stream_answer(query, user_role=role):
+        async for chunk in orchestrator.stream_answer(
+            query, user_role=role, session_id=session_id
+        ):
             data = json.loads(chunk)
             if data["event"] == "token":
                 yield {"event": "token", "data": json.dumps({"token": data["data"]})}

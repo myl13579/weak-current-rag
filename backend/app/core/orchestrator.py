@@ -13,13 +13,21 @@ from app.core.graph import stream_answer as _graph_stream_answer
 class Orchestrator:
     """门面类：把旧接口转发到 LangGraph。"""
 
-    async def answer(self, query: str, user_role: str | None = None) -> dict:
-        return await _graph_answer(query, user_role)
+    async def answer(
+        self,
+        query: str,
+        user_role: str | None = None,
+        session_id: str | None = None,
+    ) -> dict:
+        return await _graph_answer(query, user_role, session_id)
 
     async def stream_answer(
-        self, query: str, user_role: str | None = None
+        self,
+        query: str,
+        user_role: str | None = None,
+        session_id: str | None = None,
     ) -> AsyncIterator[str]:
-        async for chunk in _graph_stream_answer(query, user_role):
+        async for chunk in _graph_stream_answer(query, user_role, session_id):
             yield chunk
 
 

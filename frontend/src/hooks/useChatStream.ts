@@ -81,7 +81,8 @@ export function useChatStream() {
     store.addUserMessage(text);
     store.addAssistantPlaceholder();
     store.setLoading(true);
-    socketRef.current?.ask(text, store.role);
+    // F20：把 session_id 传给后端，作为 checkpointer 的 thread_id 实现多轮记忆
+    socketRef.current?.ask(text, store.role, store.activeSessionId ?? undefined);
   }, []);
 
   const cancel = useCallback(() => {

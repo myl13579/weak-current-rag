@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     rate_limit_requests: int = 20
     rate_limit_window_seconds: int = 60
 
+    # 对话记忆（F20）：LangGraph checkpointer 的 SQLite 持久化路径
+    checkpoint_db_path: str = "./data/checkpoints.db"
+
     # RAG
     chunk_size: int = 1024
     chunk_overlap: int = 128

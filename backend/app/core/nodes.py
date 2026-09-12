@@ -8,6 +8,7 @@ from typing import Literal
 
 import logging
 
+from langchain_core.messages import AIMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
@@ -123,6 +124,7 @@ def clarify_node(state: GraphState) -> dict:
         "needs_clarification": True,
         "docs": [],
         "web_docs": [],
+        "messages": [AIMessage(content=CLARIFY_MESSAGE)],
     }
 
 
@@ -151,6 +153,22 @@ def _format_context(docs: list[Document], web_docs: list[Document]) -> tuple[str
     return "\n\n".join(context_parts), web_context
 
 
+def _format_history(messages: list) -> str:
+    """把历史对话消息格式化为纯文本上下文（F20 多轮记忆）。
+
+    `messages` 由 checkpointer 的 `add_messages` 自动累积，最后一条通常是
+    当前提问，历史为前面的部分。
+    """
+    if not messages:
+        return "（无历史对话）"
+    lines = []
+    for m in messages:
+        role = "用户" if m.type == "human" else "助手"
+        content = m.content if isinstance(m.content, str) else str(m.content)
+        lines.append(f"{role}: {content}")
+    return "\n".join(lines)
+
+
 async def generate_node(state: GraphState) -> dict:
     """阶段 6：生成回答（LCEL 链）。"""
     intent = state["intent"]
@@ -158,14 +176,20 @@ async def generate_node(state: GraphState) -> dict:
         state.get("docs", []), state.get("web_docs", [])
     )
 
+    # F20：多轮历史（checkpointer 累积的消息，去掉最后一条当前提问）
+    messages = state.get("messages", [])
+    history = _format_history(messages[:-1] if len(messages) > 1 else [])
+
     # 优雅降级：LLM 不可用时返回可读提示，而不是抛 500 给前端
     if not is_llm_configured():
+        fallback = (
+            "⚠️ 未配置 LLM API Key，无法生成回答。"
+            "请在 backend/.env 中设置 DEEPSEEK_API_KEY 后重启服务。"
+        )
         return {
-            "answer": (
-                "⚠️ 未配置 LLM API Key，无法生成回答。"
-                "请在 backend/.env 中设置 DEEPSEEK_API_KEY 后重启服务。"
-            ),
+            "answer": fallback,
             "needs_clarification": False,
+            "messages": [AIMessage(content=fallback)],
         }
 
     prompt = ChatPromptTemplate.from_messages(
@@ -179,6 +203,7 @@ async def generate_node(state: GraphState) -> dict:
         answer = await chain.ainvoke(
             {
                 "role_prompt": ROLE_PROMPTS.get(intent.role, ROLE_PROMPTS["user"]),
+                "history": history,
                 "context": context,
                 "web_context": web_context,
                 "query": state["query"],
@@ -188,4 +213,9 @@ async def generate_node(state: GraphState) -> dict:
         logger.warning("回答生成失败 query=%s", state.get("query"), exc_info=True)
         answer = f"⚠️ 生成回答失败（{type(exc).__name__}）。请检查 LLM 配置与网络连通性。"
 
-    return {"answer": answer, "needs_clarification": False}
+    # 返回 AIMessage 供 checkpointer 累积，实现多轮记忆
+    return {
+        "answer": answer,
+        "needs_clarification": False,
+        "messages": [AIMessage(content=answer)],
+    }

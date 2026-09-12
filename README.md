@@ -50,9 +50,13 @@
 - **本地 Embedding**：BAAI/bge-small-zh-v1.5，无需 GPU，无需 API Key
 - **角色化响应**：普通用户/工程师/设计师/管理者四种角色，不同回答风格
 - **联网兜底**：知识库无法覆盖时自动 Bing 搜索
-- **流式输出**：SSE 实时逐字显示
+- **流式输出**：WebSocket 实时逐字输出（心跳 + 断线指数退避重连）
+- **多轮对话记忆**：LangGraph checkpointer（SQLite 持久化）+ `add_messages` 自动累积上下文
+- **权限体系**：JWT 认证 + 管理员/普通用户 RBAC，行为日志审计
+- **管理员控制台**：提示词版本化管理（热更新 + 回滚）、用户/会话/行为监控
+- **提示词热更新**：管理员改提示词即时生效，无需重启
+- **安全加固**：XSS 消毒、路径遍历防护、提示词注入防护、限流、SQL 注入防护
 - **多种分块策略**：按章节/段落/固定 Token，适配规范文档和技术方案
-- **容器化部署**：Docker Compose 一键启动全部服务
 
 ## 技术栈
 
@@ -65,8 +69,9 @@
 | 数据库 | SQLite（零依赖默认） / PostgreSQL 16（生产） |
 | 向量检索 | 应用层余弦相似度（SQLite） / pgvector IVFFlat（PostgreSQL） |
 | 对象存储 | 本地文件系统（零依赖默认） / MinIO S3 兼容（生产） |
-| 编排框架 | LangGraph（状态图编排）+ LangChain（LCEL、检索组件） |
+| 编排框架 | LangGraph（状态图编排 + checkpointer 对话记忆）+ LangChain（LCEL、检索组件） |
 | 实时通信 | WebSocket（`/ws/chat`，wss 加密，心跳 + 指数退避重连） |
+| 对话记忆 | LangGraph checkpointer（AsyncSqliteSaver，SQLite 持久化，零外部服务） |
 | LLM | DeepSeek (deepseek-chat)，支持 Claude 备选 |
 | Embedding | BAAI/bge-small-zh-v1.5 (本地，512 维) |
 | 重排序 | Cohere rerank-multilingual-v3.0 (可选) |
@@ -153,14 +158,24 @@ weak-current-rag/
 
 ## API 接口
 
-| 端点 | 方法 | 说明 |
-|------|------|------|
-| `/api/chat/ask` | POST | 非流式问答 |
-| `/api/chat/stream` | GET | SSE 流式问答 |
-| `/api/knowledge/upload` | POST | 上传文档 |
-| `/api/knowledge/documents` | GET | 文档列表 |
-| `/api/knowledge/documents/{id}` | DELETE | 删除文档 |
-| `/api/health` | GET | 健康检查 |
+| 端点 | 方法 | 说明 | 权限 |
+|------|------|------|------|
+| `/api/chat/ask` | POST | 非流式问答 | 登录 |
+| `/api/chat/stream` | GET | SSE 流式问答 | 登录 |
+| `/ws/chat` | WS | WebSocket 流式问答（主链路） | 首帧认证 |
+| `/api/auth/register` | POST | 注册（仅普通用户） | 公开 |
+| `/api/auth/login` | POST | 登录 | 公开 |
+| `/api/user/profile` | GET/PUT | 个人资料 | 登录 |
+| `/api/user/avatar` | POST | 头像上传 | 登录 |
+| `/api/sessions` | GET/POST/DELETE | 会话 CRUD | 登录 |
+| `/api/knowledge/upload` | POST | 上传文档 | admin |
+| `/api/knowledge/list` | GET | 文档列表 | 登录 |
+| `/api/knowledge/delete` | DELETE | 删除文档 | admin |
+| `/api/admin/users` | GET | 用户列表 | admin |
+| `/api/admin/behavior-logs` | GET | 行为日志 | admin |
+| `/api/admin/prompts` | GET/PUT | 提示词管理（含历史/回滚） | admin |
+| `/api/admin/conversations` | GET | 会话查看与摘要 | admin |
+| `/api/health` | GET | 健康检查 | 公开 |
 
 ## 配置说明
 
@@ -181,8 +196,6 @@ weak-current-rag/
 ### 高优先级
 
 - [ ] **中文分词**：当前关键词检索使用 PostgreSQL `to_tsvector('simple')`，中文分词不生效。计划引入 `pg_jieba` 或 jieba 分词
-- [ ] **评估体系**：缺乏 RAGAS 等评估框架，无法量化检索/生成质量
-- [ ] **对话记忆**：chat_sessions 表已建但未接入，每次问答无上下文
 - [ ] **IVFFlat → HNSW**：向量索引升级，提升大规模数据的检索精度和速度
 
 ### 中优先级
@@ -191,13 +204,16 @@ weak-current-rag/
 - [ ] **本地重排序**：bge-reranker-v2-m3 作为 Cohere 的免费 fallback
 - [ ] **语义分块**：基于 embedding 相似度的智能切分
 - [ ] **用户反馈**：点赞/点踩 + 隐式反馈采集
+- [ ] **HttpOnly Cookie 认证**：token 由 localStorage 升级为 HttpOnly + SameSite Cookie（需配套改造 WS 首帧认证）
 
 ### 低优先级
 
 - [ ] **缓存层**：Embedding 缓存 + 语义缓存 (GPTCache)
 - [ ] **Prompt 优化**：Few-shot + Chain-of-Thought
 - [ ] **A/B 测试框架**：检索策略效果对比
-- [ ] **可观测性**：结构化日志 + 监控指标
+
+> ✅ 已完成（M5/M6）：对话记忆（checkpointer）、RAGAS 评估体系（`scripts/evaluate_ragas.py`）、
+> LangSmith 可观测性（`LANGSMITH_*` 环境变量）、权限体系、安全加固（C1-C4 / H1-H5 / M1-M7）。
 
 ## License
 

@@ -67,8 +67,12 @@ def _decode_token(token: str) -> dict | None:
 async def _stream_answer(send: SendFn, frame: dict) -> None:
     """执行一轮问答，把 LangGraph 事件转换为 WS 帧。"""
     query = str(frame.get("query") or "").strip()
+    # F20：会话多轮记忆 —— session_id 作为 checkpointer 的 thread_id
+    session_id = str(frame.get("session_id") or "") or None
     try:
-        async for chunk in stream_answer(query, user_role=frame.get("role")):
+        async for chunk in stream_answer(
+            query, user_role=frame.get("role"), session_id=session_id
+        ):
             event = json.loads(chunk)
             if event.get("event") == "token":
                 await send({"type": "token", "data": event["data"]})
