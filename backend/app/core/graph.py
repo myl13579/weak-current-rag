@@ -9,16 +9,18 @@
 F20 对话记忆：通过 `AsyncSqliteSaver` checkpointer + `messages` 的 `add_messages`
 reducer 实现多轮上下文累积。同一 `thread_id`（= session_id）的多次调用会自动
 追加历史消息，生成节点据此获得多轮上下文；状态持久化到 SQLite 文件，零外部服务。
+
+checkpointer 必须在服务事件循环内初始化（见 `init_checkpointer`，由 main.py 的
+lifespan 调用）。原实现在模块导入期用 `asyncio.run()` 建连接，而 uvicorn 是在已
+运行的事件循环里导入应用的，于是初始化必然抛 RuntimeError、多轮记忆静默失效。
 """
-import asyncio
 import json
 import logging
+import uuid
 from pathlib import Path
 from typing import AsyncIterator
 
 from langchain_core.messages import AIMessageChunk, HumanMessage
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from app.config.settings import settings
@@ -35,43 +37,61 @@ _ALLOWED_MSGPACK_MODULES = [
     ("app.models.schemas", "RouterDecision"),
 ]
 
-_checkpointer: AsyncSqliteSaver | None = None
-_checkpointer_initialized = False
+_checkpointer = None
+_checkpointer_conn = None
 
 
-def _init_checkpointer() -> AsyncSqliteSaver | None:
-    """懒初始化 AsyncSqliteSaver（SQLite 文件持久化，零外部服务）。
+async def init_checkpointer() -> bool:
+    """在服务事件循环内初始化 checkpointer，成功后重建带记忆的图。
 
-    初始化失败不阻塞服务启动，仅降级为单轮问答（多轮记忆失效）。
+    返回是否可用。依赖缺失或初始化失败时返回 False（降级为单轮问答），
+    不阻塞服务启动 —— 与旧实现的差异是：旧实现在导入期调用 asyncio.run()，
+    而 uvicorn 的导入发生在已运行的事件循环中，导致必然失败。
     """
-    global _checkpointer, _checkpointer_initialized
-    if _checkpointer_initialized:
-        return _checkpointer
-    _checkpointer_initialized = True
+    global _checkpointer, _checkpointer_conn, rag_graph
+    if _checkpointer is not None:
+        return True
 
     try:
         import aiosqlite
+        from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    except ImportError as exc:
+        logger.warning("checkpointer 依赖缺失，多轮记忆不可用: %s", exc)
+        return False
 
+    try:
         Path(settings.checkpoint_db_path).parent.mkdir(parents=True, exist_ok=True)
-
-        async def _setup() -> AsyncSqliteSaver:
-            conn = await aiosqlite.connect(settings.checkpoint_db_path)
-            serde = JsonPlusSerializer(
-                allowed_msgpack_modules=_ALLOWED_MSGPACK_MODULES
-            )
-            saver = AsyncSqliteSaver(conn, serde=serde)
-            await saver.setup()
-            return saver
-
-        _checkpointer = asyncio.run(_setup())
+        conn = await aiosqlite.connect(settings.checkpoint_db_path)
+        saver = AsyncSqliteSaver(
+            conn, serde=JsonPlusSerializer(allowed_msgpack_modules=_ALLOWED_MSGPACK_MODULES)
+        )
+        await saver.setup()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("checkpointer 初始化失败，多轮记忆降级为单轮: %s", exc)
-        _checkpointer = None
-    return _checkpointer
+        logger.warning("checkpointer 初始化失败，多轮记忆不可用: %s", exc, exc_info=True)
+        return False
+
+    _checkpointer = saver
+    _checkpointer_conn = conn
+    rag_graph = build_graph(saver)
+    logger.info("checkpointer 就绪，多轮对话记忆已启用")
+    return True
 
 
-def build_graph():
-    """构建并编译问答状态图（带 checkpointer 以支持多轮记忆）。"""
+async def close_checkpointer() -> None:
+    """释放 checkpointer 连接（服务关闭时调用）。"""
+    global _checkpointer, _checkpointer_conn
+    if _checkpointer_conn is not None:
+        try:
+            await _checkpointer_conn.close()
+        except Exception:  # noqa: BLE001
+            logger.warning("checkpointer 连接关闭失败", exc_info=True)
+    _checkpointer = None
+    _checkpointer_conn = None
+
+
+def build_graph(checkpointer=None):
+    """构建并编译问答状态图。传入 checkpointer 即启用多轮记忆。"""
     graph = StateGraph(GraphState)
 
     graph.add_node("classify", nodes.classify_node)
@@ -97,12 +117,13 @@ def build_graph():
     graph.add_edge("generate", END)
     graph.add_edge("clarify", END)
 
-    checkpointer = _init_checkpointer()
     if checkpointer is not None:
         return graph.compile(checkpointer=checkpointer)
     return graph.compile()
 
 
+# 导入期先编译一份无记忆的图，保证应用可启动（不因缺依赖而失败）；
+# lifespan 中 init_checkpointer() 成功后会重建为带记忆的图。
 rag_graph = build_graph()
 
 
@@ -131,11 +152,13 @@ def _initial_state(query: str, user_role: str | None) -> dict:
     }
 
 
-def _config(session_id: str | None) -> dict | None:
-    """按 session_id 构造 checkpointer config（thread_id 隔离会话）。"""
-    if not session_id:
-        return None
-    return {"configurable": {"thread_id": session_id}}
+def _config(session_id: str | None) -> dict:
+    """按 session_id 构造 checkpointer config（thread_id 隔离会话）。
+
+    未传 session_id 时退回一次性 thread_id：带 checkpointer 的图在调用时必须
+    提供 thread_id，否则 LangGraph 直接报错；一次性 id 语义上等同单轮问答。
+    """
+    return {"configurable": {"thread_id": session_id or f"ephemeral-{uuid.uuid4().hex}"}}
 
 
 async def answer(

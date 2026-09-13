@@ -27,3 +27,5 @@ class GraphState(TypedDict, total=False):
     needs_web: bool
     answer: str
     needs_clarification: bool
+    # LLM 不可用时的原因（未配置 / SDK 缺失 / 上游报错），用于区分澄清出口
+    llm_error: str

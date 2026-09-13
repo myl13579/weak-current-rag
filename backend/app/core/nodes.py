@@ -8,7 +8,7 @@ from typing import Literal
 
 import logging
 
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
@@ -16,7 +16,12 @@ from pydantic import BaseModel, Field
 from app.config.settings import settings
 from app.core.intent_classifier import IntentClassifier
 from app.core.knowledge_router import KnowledgeRouter
-from app.core.prompts import ANSWER_USER_TEMPLATE, CLARIFY_MESSAGE, ROLE_PROMPTS
+from app.core.prompts import (
+    ANSWER_USER_TEMPLATE,
+    CLARIFY_MESSAGE,
+    LLM_UNAVAILABLE_MESSAGE,
+    ROLE_PROMPTS,
+)
 from app.core.retriever_agent import RetrieverAgent
 from app.core.state import GraphState
 from app.models.schemas import Document, IntentResult
@@ -49,32 +54,57 @@ async def classify_node(state: GraphState) -> dict:
 
     注意：DeepSeek 不支持 OpenAI 的 response_format（JSON mode），
     因此必须用 `method="function_calling"`（DeepSeek 支持 tool calling）。
+
+    LLM 不可用（未配置 / SDK 缺失 / 上游报错）时记录 `llm_error`，交给澄清出口
+    给出明确原因。否则异常被吞掉后置信度恒为 0，会被误报成「我没理解您的问题」。
     """
     query = state["query"]
-    try:
-        structured = get_chat_model(temperature=0.0).with_structured_output(
-            IntentSchema, method="function_calling"
-        )
-        parsed: IntentSchema = await structured.ainvoke(
-            [("system", prompt_service.get("intent_classifier")), ("user", query)]
-        )
-        intent = IntentResult(
-            role=parsed.role,
-            intent_type=parsed.intent_type,
-            entities=parsed.entities,
-            confidence=parsed.confidence,
-            raw_query=query,
-        )
-    except Exception:
-        # 结构化输出失败时用 JSON 解析兜底
-        intent = await _legacy_classifier.classify(query)
+    intent: IntentResult | None = None
+    llm_error: str | None = None
+
+    if not is_llm_configured():
+        llm_error = "LLM 未配置或对应 SDK 缺失"
+    else:
+        try:
+            structured = get_chat_model(temperature=0.0).with_structured_output(
+                IntentSchema, method="function_calling"
+            )
+            parsed: IntentSchema = await structured.ainvoke(
+                [("system", prompt_service.get("intent_classifier")), ("user", query)]
+            )
+            intent = IntentResult(
+                role=parsed.role,
+                intent_type=parsed.intent_type,
+                entities=parsed.entities,
+                confidence=parsed.confidence,
+                raw_query=query,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # 结构化输出失败时用 JSON 解析兜底；兜底也失败会返回 confidence=0
+            logger.warning(
+                "意图分类结构化输出失败，回退 JSON 解析 query=%r", query, exc_info=True
+            )
+            intent = await _legacy_classifier.classify(query)
+            if intent.confidence <= 0.0:
+                detail = type(exc).__name__
+                status = getattr(exc, "status_code", None)
+                if status:
+                    detail += f" HTTP {status}"
+                llm_error = f"LLM 调用失败（{detail}）"
+
+    if intent is None:
+        logger.warning("意图分类不可用（%s），使用默认意图 query=%r", llm_error, query)
+        intent = IntentResult(intent_type="query", confidence=0.0, raw_query=query)
 
     # 用户手动选择的角色优先于 LLM 猜测
     user_role = state.get("user_role")
     if user_role in ("user", "engineer", "designer", "manager"):
         intent.role = user_role
 
-    return {"intent": intent}
+    result: dict = {"intent": intent}
+    if llm_error:
+        result["llm_error"] = llm_error
+    return result
 
 
 def route_after_classify(state: GraphState) -> Literal["clarify", "route"]:
@@ -123,7 +153,19 @@ async def web_fallback_node(state: GraphState) -> dict:
 
 
 def clarify_node(state: GraphState) -> dict:
-    """低置信度澄清出口。"""
+    """澄清出口：区分「意图置信度不足」与「LLM 不可用」两种原因。"""
+    llm_error = state.get("llm_error")
+    if llm_error:
+        logger.warning("LLM 不可用，跳过检索与生成: %s", llm_error)
+        answer = LLM_UNAVAILABLE_MESSAGE.format(reason=llm_error)
+        return {
+            "answer": answer,
+            "needs_clarification": False,
+            "docs": [],
+            "web_docs": [],
+            "messages": [AIMessage(content=answer)],
+        }
+
     return {
         "answer": CLARIFY_MESSAGE,
         "needs_clarification": True,
@@ -177,9 +219,13 @@ def _format_history(messages: list) -> str:
 async def generate_node(state: GraphState):
     """阶段 6：生成回答（流式，逐 token 产出）。
 
-    以 async generator 形式逐 chunk yield AIMessageChunk，配合 graph 的
-    `stream_mode="messages"` 实现真正的逐字流式输出；最终 yield 完整 answer
-    供 state 累积（checkpointer 多轮记忆）。
+    逐字输出由 graph 的 `stream_mode="messages"` 捕获（它监听 LLM 的 token
+    回调，不需要节点自己 yield chunk）；本节点只在结束时把**一条**完整
+    AIMessage 写入 state，供 checkpointer 累积多轮记忆。
+
+    历史缺陷：原实现逐 token `yield {"messages": [AIMessageChunk(...)]}`，
+    而 `add_messages` 不合并无 id 的 chunk，导致每个 token 变成一条独立消息、
+    多轮历史被污染成「助手: 你 / 助手: 好」，checkpoint 也随之线性膨胀。
     """
     intent = state["intent"]
     context, web_context = _format_context(
@@ -221,11 +267,15 @@ async def generate_node(state: GraphState):
     try:
         async for chunk in chain.astream(inputs):
             parts.append(chunk)
-            # 逐 token 产出，供 stream_mode="messages" 捕获
-            yield {"messages": [AIMessageChunk(content=chunk)]}
     except Exception as exc:  # noqa: BLE001
         logger.warning("回答生成失败 query=%s", state.get("query"), exc_info=True)
-        answer = f"⚠️ 生成回答失败（{type(exc).__name__}）。请检查 LLM 配置与网络连通性。"
+        detail = type(exc).__name__
+        status = getattr(exc, "status_code", None)
+        if status:
+            detail += f" HTTP {status}"
+        answer = (
+            f"⚠️ 生成回答失败（{detail}）。请检查 LLM 配置、账户余额与网络连通性。"
+        )
         yield {
             "answer": answer,
             "needs_clarification": False,
@@ -234,5 +284,9 @@ async def generate_node(state: GraphState):
         return
 
     answer = "".join(parts)
-    # 最终 state 更新（不含 messages，避免与逐 chunk 的 AIMessageChunk 重复累积）
-    yield {"answer": answer, "needs_clarification": False}
+    # 只在结束时落一条完整消息（token 流由 stream_mode="messages" 负责）
+    yield {
+        "answer": answer,
+        "needs_clarification": False,
+        "messages": [AIMessage(content=answer)],
+    }

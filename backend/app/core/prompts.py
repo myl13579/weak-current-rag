@@ -12,6 +12,15 @@ CLARIFY_MESSAGE = (
     "了解设备参数，还是需要操作指导？"
 )
 
+# LLM 不可用（未配置 / SDK 缺失 / 上游报错）时的明确提示。
+# 与 CLARIFY_MESSAGE 分开，避免把"服务故障"误报成"问题不清楚"。
+LLM_UNAVAILABLE_MESSAGE = (
+    "⚠️ 无法生成回答：{reason}。\n"
+    "请检查：① backend/.env 的 LLM_PROVIDER 与对应 API Key；"
+    "② 对应 SDK 是否已安装（deepseek → langchain-openai）；"
+    "③ 账户余额与网络连通性。"
+)
+
 # 角色化回答风格（原 response_builder.py，迁移至此统一管理）
 ROLE_PROMPTS = {
     "user": "用通俗易懂的语言解释，适合普通用户理解。",

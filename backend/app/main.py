@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,17 +14,41 @@ from app.api.knowledge import router as knowledge_router
 from app.api.sessions import router as sessions_router
 from app.api.user import router as user_router
 from app.api.ws import router as ws_router
+from app.core.graph import close_checkpointer, init_checkpointer
 from app.middleware.rate_limit import rate_limit_middleware
+from app.services.storage import db
 
 logger = logging.getLogger(__name__)
 
 # M5：抑制第三方库 DEBUG 日志 + 敏感信息脱敏（需在日志产生前安装）
 install_logging_safety()
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """启动期初始化：建表 + checkpointer。
+
+    二者都必须在事件循环内完成：旧实现把 checkpointer 初始化放在模块导入期并调用
+    asyncio.run()，而 uvicorn 是在运行中的事件循环里导入应用的，导致必然失败。
+    """
+    try:
+        db.ensure_tables()
+    except Exception:  # noqa: BLE001
+        logger.exception("数据库建表失败，请检查 DB_BACKEND 与连接配置")
+
+    if not await init_checkpointer():
+        logger.warning("checkpointer 不可用：多轮对话记忆失效，单轮问答不受影响")
+
+    yield
+
+    await close_checkpointer()
+
+
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     description="弱电领域智能问答系统 API",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
