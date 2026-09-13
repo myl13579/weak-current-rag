@@ -47,6 +47,15 @@ def _escape_tsquery(term: str) -> str:
     return term.translate(_TSQUERY_SPECIAL)
 
 
+def _escape_like(term: str) -> str:
+    """L9：转义 LIKE 通配符。
+
+    参数绑定挡住了 SQL 注入，但挡不住通配符语义 —— 用户输入 `%` 会匹配全库、
+    `_` 会匹配任意单字符。配合 `ESCAPE '\\'` 使用。
+    """
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class KeywordSearchTool(BaseTool):
     name = "keyword_search"
     description = "关键词精准检索，用于规范编号、设备型号等精确匹配"
@@ -99,9 +108,9 @@ class KeywordSearchTool(BaseTool):
         return ToolResult(success=True, data=docs)
 
     def _search_sqlite(self, terms: list[str], top_k: int) -> ToolResult:
-        # 每个词一个 LIKE 条件（AND 语义），参数绑定防注入
-        where = " AND ".join(f"content LIKE :t{i}" for i in range(len(terms)))
-        params = {f"t{i}": f"%{term}%" for i, term in enumerate(terms)}
+        # 每个词一个 LIKE 条件（AND 语义），参数绑定防注入 + 通配符转义防语义注入
+        where = " AND ".join(f"content LIKE :t{i} ESCAPE '\\'" for i in range(len(terms)))
+        params = {f"t{i}": f"%{_escape_like(term)}%" for i, term in enumerate(terms)}
         params["top_k"] = top_k
 
         session = db.get_session()

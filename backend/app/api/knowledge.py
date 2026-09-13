@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import text
 
-from app.middleware.auth import require_role
+from app.middleware.auth import require_role, verify_token
 from app.services.embedding import embedding_service
 from app.services.storage import db, json_field
 from app.services.vector_store import vector_store
@@ -96,19 +96,22 @@ async def upload_document(
         )
         for chunk in chunks
     ]
+    # L10 修复：分块 id 随机生成导致重复上传会成倍堆积，故先按展示文件名清旧再写新
+    replaced = vector_store.delete_by_filename(display_name)
     vector_store.upsert_chunks(tuples, embeddings)
 
     return {
         "status": "success",
         "chunks": len(chunks),
+        "replaced_chunks": replaced,
         "filename": display_name,
         "strategy": strategy,
     }
 
 
 @router.get("/list")
-async def list_documents():
-    """列出知识库文档（按文件名聚合）。"""
+async def list_documents(_user: dict = Depends(verify_token)):
+    """列出知识库文档（按文件名聚合，需登录）。"""
     filename_expr = json_field("metadata", "filename")
     session = db.get_session()
     try:

@@ -1,5 +1,10 @@
 # backend/app/core/knowledge_router.py
+from app.config.settings import settings
 from app.models.schemas import IntentResult, RouterDecision
+
+# L5：与 nodes.route_after_classify 共用同一阈值，避免 0.3~0.4 区间既不澄清、
+# 又被强制触发联网搜索
+_LOW_CONFIDENCE = settings.low_confidence_threshold
 
 
 class KnowledgeRouter:
@@ -7,7 +12,7 @@ class KnowledgeRouter:
 
     def decide(self, intent: IntentResult) -> RouterDecision:
         # 低置信度 → 混合检索 + 联网兜底
-        if intent.confidence < 0.4:
+        if intent.confidence < _LOW_CONFIDENCE:
             return RouterDecision(
                 search_strategies=["vector", "keyword"],
                 weights={"vector": 0.6, "keyword": 0.4},

@@ -108,8 +108,10 @@ async def classify_node(state: GraphState) -> dict:
 
 
 def route_after_classify(state: GraphState) -> Literal["clarify", "route"]:
-    """条件边 1：低置信度走澄清分支。"""
-    return "clarify" if state["intent"].confidence < 0.3 else "route"
+    """条件边 1：低置信度走澄清分支（阈值与 KnowledgeRouter 共用同一常量）。"""
+    if state["intent"].confidence < settings.low_confidence_threshold:
+        return "clarify"
+    return "route"
 
 
 def route_node(state: GraphState) -> dict:
@@ -176,14 +178,19 @@ def clarify_node(state: GraphState) -> dict:
 
 
 def _format_context(docs: list[Document], web_docs: list[Document]) -> tuple[str, str]:
-    """把检索结果整理为提示词上下文（沿用旧版格式，保证回答风格一致）。"""
+    """把检索结果整理为提示词上下文（沿用旧版格式，保证回答风格一致）。
+
+    引用标记优先用规范编号 / 展示文件名，**不使用 metadata["source"]** ——
+    后者是 `uploads/<uuid>.<ext>` 这类内部存储路径，会诱使模型在回答正文里
+    复述内部路径。
+    """
     context_parts = []
     for i, doc in enumerate(docs):
-        source = doc.metadata.get("source", "本地知识库")
-        title = doc.metadata.get("title", "")
         spec_id = doc.metadata.get("spec_id", "")
-        ref = f"[{spec_id}]" if spec_id else f"[来源:{source}]"
-        header = f"## 参考片段 {i + 1} {ref}"
+        filename = doc.metadata.get("filename", "")
+        title = doc.metadata.get("title", "")
+        label = spec_id or filename or title or "本地知识库"
+        header = f"## 参考片段 {i + 1} [{label}]"
         if title:
             header += f"\n标题: {title}"
         context_parts.append(f"{header}\n{doc.content}")

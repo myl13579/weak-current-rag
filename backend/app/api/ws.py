@@ -20,6 +20,7 @@ from jose import JWTError, jwt
 
 from app.config.settings import settings
 from app.core.graph import stream_answer
+from app.middleware.rate_limit import allow_request
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ router = APIRouter(tags=["ws"])
 
 AUTH_TIMEOUT_SECONDS = 5.0
 IDLE_TIMEOUT_SECONDS = 60.0
+MAX_QUERY_CHARS = settings.max_query_chars
 
 SendFn = Callable[[dict], Awaitable[None]]
 
@@ -64,14 +66,17 @@ def _decode_token(token: str) -> dict | None:
         return None
 
 
-async def _stream_answer(send: SendFn, frame: dict) -> None:
+async def _stream_answer(send: SendFn, frame: dict, user_id: str) -> None:
     """执行一轮问答，把 LangGraph 事件转换为 WS 帧。"""
     query = str(frame.get("query") or "").strip()
-    # F20：会话多轮记忆 —— session_id 作为 checkpointer 的 thread_id
+    # F20：会话多轮记忆 —— thread_id = user_id:session_id（按用户隔离，防越权读写）
     session_id = str(frame.get("session_id") or "") or None
     try:
         async for chunk in stream_answer(
-            query, user_role=frame.get("role"), session_id=session_id
+            query,
+            user_role=frame.get("role"),
+            session_id=session_id,
+            user_id=user_id,
         ):
             event = json.loads(chunk)
             if event.get("event") == "token":
@@ -89,9 +94,10 @@ async def _stream_answer(send: SendFn, frame: dict) -> None:
     except asyncio.CancelledError:
         await send({"type": "cancelled"})
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        # S3 修复：内部细节仅入日志，不回传异常文本给客户端
         logger.exception("WS 生成失败")
-        await send({"type": "error", "message": f"生成失败: {exc}"})
+        await send({"type": "error", "message": "生成失败，请稍后重试"})
 
 
 @router.websocket("/ws/chat")
@@ -166,13 +172,29 @@ async def chat_ws(websocket: WebSocket) -> None:
                     await send({"type": "error", "message": "当前无进行中的生成"})
 
             elif ftype == "message":
-                if not str(frame.get("query") or "").strip():
+                query = str(frame.get("query") or "").strip()
+                if not query:
                     await send({"type": "error", "message": "query 不能为空"})
+                    continue
+                if len(query) > MAX_QUERY_CHARS:
+                    await send(
+                        {
+                            "type": "error",
+                            "message": f"query 过长（上限 {MAX_QUERY_CHARS} 字符）",
+                        }
+                    )
                     continue
                 if current and not current.done():
                     await send({"type": "error", "message": "上一轮生成尚未结束"})
                     continue
-                current = asyncio.create_task(_stream_answer(send, frame))
+                # S4 修复：WS 主链路不经过 HTTP 限流中间件，这里显式按用户限流
+                allowed, retry_after = allow_request(f"user:{user_id}")
+                if not allowed:
+                    await send(
+                        {"type": "error", "message": f"请求过于频繁，请 {retry_after} 秒后重试"}
+                    )
+                    continue
+                current = asyncio.create_task(_stream_answer(send, frame, user_id))
 
             else:
                 await send({"type": "error", "message": f"未知帧类型: {ftype}"})

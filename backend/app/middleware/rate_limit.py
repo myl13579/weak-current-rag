@@ -58,6 +58,17 @@ _limiter = SlidingWindowLimiter(
 )
 
 
+def allow_request(key: str) -> tuple[bool, int]:
+    """供非 HTTP 入口复用同一限流器（如 WebSocket 消息帧）。
+
+    HTTP 中间件只覆盖 /api/* 前缀，WS 主链路不会经过它，
+    因此 WS 侧必须显式调用本函数，否则登录用户可无限刷 LLM。
+    """
+    if not settings.rate_limit_enabled:
+        return True, 0
+    return _limiter.allow(key)
+
+
 def _extract_sub(request: Request) -> str | None:
     """尽力从 Authorization Bearer token 提取 sub（识别登录用户），失败返回 None。"""
     header = request.headers.get("authorization", "")

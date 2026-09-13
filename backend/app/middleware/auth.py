@@ -88,8 +88,30 @@ def verify_token(
     return _decode(credentials)
 
 
+def _assert_subject_matches_db(payload: dict) -> None:
+    """S6：回查数据库，确认主体仍存在且角色未被降级。
+
+    只凭 JWT 声明授权时，任何持有合法签名令牌的伪造主体都能取得管理权限
+    （例如本地 scripts/issue_token.py 可直接签发 admin 令牌）。延迟导入
+    user_service 以避免与 user_service -> middleware.auth 形成循环依赖。
+    """
+    from app.services.user_service import user_service
+
+    user = user_service.get_by_id(str(payload.get("sub") or ""))
+    if user is None or user.get("role") != payload.get("role"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: subject not valid",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 def require_role(*roles: str) -> Callable:
-    """生成角色校验依赖，未授权角色返回 403（集中式授权，默认拒绝）。"""
+    """生成角色校验依赖，未授权角色返回 403（集中式授权，默认拒绝）。
+
+    生产环境额外回查数据库校验主体与角色（见 should_verify_role_against_db）；
+    仅对特权端点生效，普通接口不承担额外查询开销。
+    """
     allowed = set(roles)
 
     def _dependency(payload: dict = Depends(verify_token)) -> dict:
@@ -98,6 +120,8 @@ def require_role(*roles: str) -> Callable:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Insufficient privileges",
             )
+        if settings.should_verify_role_against_db:
+            _assert_subject_matches_db(payload)
         return payload
 
     return _dependency

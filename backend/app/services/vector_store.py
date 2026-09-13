@@ -13,7 +13,7 @@ import math
 from sqlalchemy import text
 
 from app.config.settings import settings
-from app.services.storage import db
+from app.services.storage import db, json_field
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -86,6 +86,24 @@ class VectorStore:
                 session.execute(statement, param)
             session.commit()
             return len(params)
+        finally:
+            session.close()
+
+    def delete_by_filename(self, filename: str) -> int:
+        """按展示文件名删除该文档的全部分块，返回删除行数。
+
+        L10：分块 id 由随机 uuid 生成，`ON CONFLICT (id) DO NOTHING` 永不冲突，
+        因此重复上传同一文件会成倍堆积。上传流程先调用本方法清旧再写新。
+        """
+        filename_expr = json_field("metadata", "filename")
+        session = db.get_session()
+        try:
+            result = session.execute(
+                text(f"DELETE FROM documents WHERE {filename_expr} = :filename"),
+                {"filename": filename},
+            )
+            session.commit()
+            return result.rowcount or 0
         finally:
             session.close()
 

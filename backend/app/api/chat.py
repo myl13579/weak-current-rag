@@ -1,35 +1,56 @@
 # backend/app/api/chat.py
 import json
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 from app.core.orchestrator import orchestrator
+from app.middleware.auth import verify_token
+from app.config.settings import settings
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
+# S8 修复：入参长度上限，避免超长 query 变成 LLM 成本/延迟 DoS
+MAX_QUERY_CHARS = settings.max_query_chars
+MAX_SESSION_ID_CHARS = 64
+
 
 class ChatRequest(BaseModel):
-    query: str
+    query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
     role: str | None = None
-    session_id: str | None = None
+    session_id: str | None = Field(default=None, max_length=MAX_SESSION_ID_CHARS)
 
 
 @router.post("/ask")
-async def ask_question(req: ChatRequest):
-    """非流式问答"""
+async def ask_question(req: ChatRequest, payload: dict = Depends(verify_token)):
+    """非流式问答（需登录）。
+
+    必须传 user_id：会话记忆的 thread_id 由「用户 + 会话」共同构成，
+    否则可传他人 session_id 读写其对话记忆。
+    """
     result = await orchestrator.answer(
-        req.query, user_role=req.role, session_id=req.session_id
+        req.query,
+        user_role=req.role,
+        session_id=req.session_id,
+        user_id=str(payload["sub"]),
     )
     return result
 
 
 @router.get("/stream")
-async def stream_answer(query: str, role: str | None = None, session_id: str | None = None):
-    """真正的 LLM 流式问答 SSE"""
+async def stream_answer(
+    query: str = Query(..., min_length=1, max_length=MAX_QUERY_CHARS),
+    role: str | None = None,
+    session_id: str | None = Query(default=None, max_length=MAX_SESSION_ID_CHARS),
+    payload: dict = Depends(verify_token),
+):
+    """真正的 LLM 流式问答 SSE（需登录）"""
 
     async def event_generator():
         async for chunk in orchestrator.stream_answer(
-            query, user_role=role, session_id=session_id
+            query,
+            user_role=role,
+            session_id=session_id,
+            user_id=str(payload["sub"]),
         ):
             data = json.loads(chunk)
             if data["event"] == "token":

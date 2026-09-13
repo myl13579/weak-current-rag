@@ -4,9 +4,10 @@
 全部按 user_id 做所有权隔离（IDOR 防护）。
 """
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.api.auth import client_ip
+from app.config.settings import settings
 from app.middleware.auth import verify_token
 from app.services.behavior_service import behavior_service
 from app.services.session_service import session_service
@@ -18,6 +19,16 @@ class SessionSaveRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     title: str = Field(default="新对话", max_length=255)
     messages: list[dict] = Field(default_factory=list)
+
+    @field_validator("messages")
+    @classmethod
+    def _limit_messages(cls, value: list[dict]) -> list[dict]:
+        """L14：前端每轮会把整包消息上报，长会话可达数 MB，需设上限。"""
+        if len(value) > settings.max_session_messages:
+            raise ValueError(
+                f"单会话消息数不得超过 {settings.max_session_messages} 条"
+            )
+        return value
 
 
 @router.get("")

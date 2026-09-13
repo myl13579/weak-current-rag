@@ -87,16 +87,30 @@ class PromptService:
         return result
 
     def update(self, key: str, content: str, updated_by: str | None) -> dict:
-        """保存提示词：写入当前值 + 追加版本快照，version 自增。"""
+        """保存提示词：写入当前值 + 追加版本快照，version 自增。
+
+        L13：版本号改为在同一事务内由 `MAX(version)+1` 求得，取代原先
+        「读 system_prompts.version → 加一 → 写回」的读改写。残余风险：PG 的
+        READ COMMITTED 下两次并发提交仍可能取到同一版本号（管理端并发点击概率极低），
+        彻底解决需给 (key, version) 加唯一约束并重试。
+        """
         if not content or not content.strip():
             raise ValueError("提示词内容不能为空")
 
         session = db.get_session()
         try:
+            row = session.execute(
+                text(
+                    "SELECT COALESCE(MAX(version), 0) + 1 AS next_version "
+                    "FROM prompt_history WHERE key = :k"
+                ),
+                {"k": key},
+            ).first()
+            version = int(row._mapping["next_version"])
+
             existing = session.execute(
                 text("SELECT version FROM system_prompts WHERE key = :k"), {"k": key}
             ).first()
-            version = int(existing._mapping["version"]) + 1 if existing else 1
 
             if existing:
                 session.execute(

@@ -152,21 +152,30 @@ def _initial_state(query: str, user_role: str | None) -> dict:
     }
 
 
-def _config(session_id: str | None) -> dict:
+def _config(session_id: str | None, user_id: str | None = None) -> dict:
     """按 session_id 构造 checkpointer config（thread_id 隔离会话）。
 
-    未传 session_id 时退回一次性 thread_id：带 checkpointer 的图在调用时必须
-    提供 thread_id，否则 LangGraph 直接报错；一次性 id 语义上等同单轮问答。
+    thread_id 带用户前缀（`<user_id>:<session_id>`）—— session_id 由客户端生成，
+    若不绑用户，任一登录用户传入他人 session_id 即可读取/污染他人的对话记忆。
+    未传 user_id 时退回裸 session_id；未传 session_id 时退回一次性 id
+    （带 checkpointer 的图在调用时必须提供 thread_id，否则 LangGraph 直接报错）。
     """
-    return {"configurable": {"thread_id": session_id or f"ephemeral-{uuid.uuid4().hex}"}}
+    if session_id and user_id:
+        thread_id = f"{user_id}:{session_id}"
+    else:
+        thread_id = session_id or f"ephemeral-{uuid.uuid4().hex}"
+    return {"configurable": {"thread_id": thread_id}}
 
 
 async def answer(
-    query: str, user_role: str | None = None, session_id: str | None = None
+    query: str,
+    user_role: str | None = None,
+    session_id: str | None = None,
+    user_id: str | None = None,
 ) -> dict:
     """非流式问答，响应结构与旧版 orchestrator 保持一致。"""
     state = await rag_graph.ainvoke(
-        _initial_state(query, user_role), config=_config(session_id)
+        _initial_state(query, user_role), config=_config(session_id, user_id)
     )
     intent = state.get("intent")
     return {
@@ -184,12 +193,13 @@ async def stream_answer(
     query: str,
     user_role: str | None = None,
     session_id: str | None = None,
+    user_id: str | None = None,
 ) -> AsyncIterator[str]:
     """流式问答，产出与旧版一致的 JSON 事件串（token* + done）。"""
     final: dict = {}
     async for mode, payload in rag_graph.astream(
         _initial_state(query, user_role),
-        config=_config(session_id),
+        config=_config(session_id, user_id),
         stream_mode=["messages", "updates"],
     ):
         if mode == "messages":

@@ -18,16 +18,18 @@ class Orchestrator:
         query: str,
         user_role: str | None = None,
         session_id: str | None = None,
+        user_id: str | None = None,
     ) -> dict:
-        return await _graph_answer(query, user_role, session_id)
+        return await _graph_answer(query, user_role, session_id, user_id)
 
     async def stream_answer(
         self,
         query: str,
         user_role: str | None = None,
         session_id: str | None = None,
+        user_id: str | None = None,
     ) -> AsyncIterator[str]:
-        async for chunk in _graph_stream_answer(query, user_role, session_id):
+        async for chunk in _graph_stream_answer(query, user_role, session_id, user_id):
             yield chunk
 
 

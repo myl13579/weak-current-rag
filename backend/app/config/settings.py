@@ -60,10 +60,17 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
 
+    # S6：令牌主体与角色是否回查数据库（None = 生产环境默认开启）
+    verify_role_against_db: bool | None = None
+
     # 限流（H4）：内存滑动窗口，登录用户/IP 双维度
     rate_limit_enabled: bool = True
     rate_limit_requests: int = 20
     rate_limit_window_seconds: int = 60
+
+    # 入参上限（S8）：防止超长输入放大 LLM 成本与存储占用
+    max_query_chars: int = 2000
+    max_session_messages: int = 400
 
     # 对话记忆（F20）：LangGraph checkpointer 的 SQLite 持久化路径
     checkpoint_db_path: str = "./data/checkpoints.db"
@@ -73,10 +80,20 @@ class Settings(BaseSettings):
     chunk_overlap: int = 128
     top_k: int = 5
     drop_threshold: float = 0.35
+    # L5：意图置信度阈值（低于此值走澄清；路由层用同一常量，避免出现"既不澄清
+    # 又强制联网"的中间地带）
+    low_confidence_threshold: float = 0.3
 
     @property
     def is_production(self) -> bool:
         return self.environment.strip().lower() == "production"
+
+    @property
+    def should_verify_role_against_db(self) -> bool:
+        """未显式配置时：生产开启、开发关闭（避免阻塞本地联调与脚本签发的测试令牌）。"""
+        if self.verify_role_against_db is not None:
+            return self.verify_role_against_db
+        return self.is_production
 
     @property
     def sqlalchemy_url(self) -> str:

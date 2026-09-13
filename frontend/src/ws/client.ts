@@ -62,10 +62,7 @@ export class ChatSocket {
   connect(): void {
     const token = getToken();
     if (!token) {
-      this.handlers.onError?.(
-        '未找到 access token。请先执行 `python scripts/issue_token.py --role admin`，' +
-          "然后在浏览器控制台执行 localStorage.setItem('wcr_token', '<token>') 并刷新页面。",
-      );
+      this.handlers.onError?.('未登录或登录已过期，请重新登录。');
       return;
     }
 

@@ -36,7 +36,9 @@ export async function uploadDocument(
 export async function listDocuments(): Promise<{
   documents: Array<{ filename: string; chunks: number; updated_at: string }>;
 }> {
-  const resp = await fetch(`${BASE_URL}/knowledge/list`);
+  const resp = await fetch(`${BASE_URL}/knowledge/list`, {
+    headers: { ...authHeaders() }, // 需登录
+  });
   return resp.json();
 }
 
