@@ -3,10 +3,12 @@ import { Layout as AntLayout, Menu, Button, Drawer, Dropdown, Avatar, Space } fr
 import {
   MessageOutlined, DatabaseOutlined, HistoryOutlined,
   MenuOutlined, SettingOutlined, UserOutlined, LogoutOutlined,
+  KeyOutlined, IdcardOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { isAdmin as isCurrentUserAdmin, getCurrentUser, clearCurrentUser } from '../auth/user';
 import { logout } from '../api/auth';
+import { ProfileModal } from './ProfileModal';
 
 const { Sider, Content, Header } = AntLayout;
 
@@ -14,6 +16,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const user = getCurrentUser();
 
   const menuItems = useMemo(() => {
@@ -41,7 +44,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   const userMenuItems = user
     ? [
-        { key: 'profile', icon: <UserOutlined />, label: `${user.username} (${user.role})`, disabled: true },
+        { key: 'identity', icon: <UserOutlined />, label: `${user.username} (${user.role})`, disabled: true },
+        { type: 'divider' as const },
+        { key: 'profile', icon: <IdcardOutlined />, label: '修改昵称', onClick: () => setProfileOpen(true) },
+        { key: 'password', icon: <KeyOutlined />, label: '修改密码', onClick: () => setProfileOpen(true) },
+        { key: 'avatar', icon: <UserOutlined />, label: '上传头像', onClick: () => setProfileOpen(true) },
         { type: 'divider' as const },
         { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: handleLogout },
       ]
@@ -130,6 +137,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       >
         {sidebar}
       </Drawer>
+
+      <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
     </AntLayout>
   );
 };

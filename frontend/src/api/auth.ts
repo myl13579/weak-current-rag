@@ -97,6 +97,17 @@ export async function updateProfile(patch: {
   return unwrap<AuthUser>(resp);
 }
 
+export async function uploadAvatar(file: File): Promise<{ avatar_key: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  const resp = await fetch(`${BASE}/user/avatar`, {
+    method: 'POST',
+    headers: { ...authHeaders() },
+    body: form,
+  });
+  return unwrap<{ avatar_key: string }>(resp);
+}
+
 export async function listSessions(): Promise<SessionSummary[]> {
   const resp = await fetch(`${BASE}/sessions`, { headers: authHeaders() });
   const data = await unwrap<{ sessions: SessionSummary[] }>(resp);

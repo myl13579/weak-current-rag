@@ -5,6 +5,7 @@ import {
 } from 'antd';
 import { DeleteOutlined, InboxOutlined, FileTextOutlined, SettingOutlined } from '@ant-design/icons';
 import { uploadDocument, listDocuments, deleteDocument } from '../api/client';
+import { isAdmin } from '../auth/user';
 
 const { Dragger } = Upload;
 const { Text } = Typography;
@@ -31,6 +32,11 @@ export const KnowledgePage: React.FC = () => {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadFileName, setUploadFileName] = useState('');
+
+  // 权限边界：上传/删除属管理端能力，普通用户仅可查看知识库列表（只读）。
+  // 后端 /api/knowledge/upload 与 /delete 已由 require_role("admin") 强制校验，
+  // 此处仅在 UI 层收起管理操作，避免普通用户看到会 403 的按钮。
+  const canManage = isAdmin();
 
   // Token 分块配置
   const [showTokenModal, setShowTokenModal] = useState(false);
@@ -131,21 +137,24 @@ export const KnowledgePage: React.FC = () => {
       width: 200,
       render: (v: string) => v ? new Date(v).toLocaleString('zh-CN') : '-',
     },
-    {
-      title: '操作',
-      key: 'action',
-      width: 100,
-      render: (_: unknown, record: { filename: string }) => (
-        <Button
-          danger
-          size="small"
-          icon={<DeleteOutlined />}
-          onClick={() => handleDelete(record.filename)}
-        >
-          删除
-        </Button>
-      ),
-    },
+    // 操作列仅对管理员可见
+    ...(canManage
+      ? [{
+          title: '操作',
+          key: 'action',
+          width: 100,
+          render: (_: unknown, record: { filename: string }) => (
+            <Button
+              danger
+              size="small"
+              icon={<DeleteOutlined />}
+              onClick={() => handleDelete(record.filename)}
+            >
+              删除
+            </Button>
+          ),
+        }]
+      : []),
   ];
 
   return (
@@ -161,63 +170,74 @@ export const KnowledgePage: React.FC = () => {
             />
           )}
 
-          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-            <div style={{ flex: 1, minWidth: 260 }}>
-              <h4 style={{ marginBottom: 8 }}>
-                分块策略
-                {strategy === 'fixed_token' && (
-                  <Button
-                    type="link"
-                    size="small"
-                    icon={<SettingOutlined />}
-                    onClick={() => setShowTokenModal(true)}
-                    style={{ marginLeft: 8 }}
-                  >
-                    配置
-                  </Button>
-                )}
-              </h4>
-              <Select
-                value={strategy}
-                onChange={handleStrategyChange}
-                options={strategyOptions}
-                style={{ width: '100%' }}
-                disabled={uploading}
-              />
+          {!canManage && (
+            <Alert
+              type="info"
+              showIcon
+              message="知识库为只读视图：文档上传与删除需管理员权限"
+              style={{ borderRadius: 'var(--radius-sm)' }}
+            />
+          )}
+
+          {canManage && (
+            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+              <div style={{ flex: 1, minWidth: 260 }}>
+                <h4 style={{ marginBottom: 8 }}>
+                  分块策略
+                  {strategy === 'fixed_token' && (
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<SettingOutlined />}
+                      onClick={() => setShowTokenModal(true)}
+                      style={{ marginLeft: 8 }}
+                    >
+                      配置
+                    </Button>
+                  )}
+                </h4>
+                <Select
+                  value={strategy}
+                  onChange={handleStrategyChange}
+                  options={strategyOptions}
+                  style={{ width: '100%' }}
+                  disabled={uploading}
+                />
+              </div>
+              <div style={{ flex: 2, minWidth: 300 }}>
+                <Dragger
+                  beforeUpload={handleUpload as unknown as (file: File) => boolean}
+                  showUploadList={false}
+                  disabled={uploading}
+                  style={{
+                    border: uploading ? '2px dashed var(--primary)' : undefined,
+                    background: uploading ? 'var(--primary-bg)' : undefined,
+                  }}
+                >
+                  {uploading ? (
+                    <div style={{ padding: 20 }}>
+                      <p className="ant-upload-text">正在处理: {uploadFileName}</p>
+                      <Progress percent={uploadProgress} status="active" />
+                      <p className="ant-upload-hint">文档解析 + 向量化中，请稍候...</p>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="ant-upload-drag-icon"><InboxOutlined /></p>
+                      <p className="ant-upload-text">点击或拖拽文件到此处上传</p>
+                      <p className="ant-upload-hint">支持 PDF、Word、TXT 等格式的弱电技术文档</p>
+                    </>
+                  )}
+                </Dragger>
+              </div>
             </div>
-            <div style={{ flex: 2, minWidth: 300 }}>
-              <Dragger
-                beforeUpload={handleUpload as unknown as (file: File) => boolean}
-                showUploadList={false}
-                disabled={uploading}
-                style={{
-                  border: uploading ? '2px dashed var(--primary)' : undefined,
-                  background: uploading ? 'var(--primary-bg)' : undefined,
-                }}
-              >
-                {uploading ? (
-                  <div style={{ padding: 20 }}>
-                    <p className="ant-upload-text">正在处理: {uploadFileName}</p>
-                    <Progress percent={uploadProgress} status="active" />
-                    <p className="ant-upload-hint">文档解析 + 向量化中，请稍候...</p>
-                  </div>
-                ) : (
-                  <>
-                    <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-                    <p className="ant-upload-text">点击或拖拽文件到此处上传</p>
-                    <p className="ant-upload-hint">支持 PDF、Word、TXT 等格式的弱电技术文档</p>
-                  </>
-                )}
-              </Dragger>
-            </div>
-          </div>
+          )}
 
           <Table
             dataSource={docs}
             columns={columns}
             rowKey="filename"
             pagination={docs.length > 10 ? { pageSize: 10 } : false}
-            locale={{ emptyText: '暂无文档，请上传弱电技术资料' }}
+            locale={{ emptyText: canManage ? '暂无文档，请上传弱电技术资料' : '暂无文档' }}
             style={{ width: '100%' }}
           />
         </Space>

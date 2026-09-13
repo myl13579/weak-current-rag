@@ -38,6 +38,11 @@ _SQLITE_STATEMENTS = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_chat_sessions_user "
     "ON chat_sessions (user_id, updated_at)",
+    # 增量迁移：会话按角色分类（admin / user），用于分离普通用户与管理员的对话
+    # 记录。SQLite / 老库会因重复列名失败，所以外层用 try/except 吞掉
+    "ALTER TABLE chat_sessions ADD COLUMN session_type TEXT NOT NULL DEFAULT 'user'",
+    "CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner_type "
+    "ON chat_sessions (user_id, session_type, updated_at)",
     """
     CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
@@ -110,8 +115,11 @@ _POSTGRES_STATEMENTS = [
     )
     """,
     "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS user_id VARCHAR(64)",
+    "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS session_type VARCHAR(16) NOT NULL DEFAULT 'user'",
     "CREATE INDEX IF NOT EXISTS idx_chat_sessions_user "
     "ON chat_sessions (user_id, updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner_type "
+    "ON chat_sessions (user_id, session_type, updated_at DESC)",
     """
     CREATE TABLE IF NOT EXISTS users (
         id VARCHAR(64) PRIMARY KEY,
@@ -210,13 +218,22 @@ class DatabaseManager:
             session.commit()
 
     def ensure_tables(self) -> None:
-        """幂等建表。逐条执行以兼容 SQLite（不支持一次多条语句）。"""
+        """幂等建表 + 增量迁移。
+
+        逐条执行；某条失败（如 ADD COLUMN 列已存在）仅记警告并继续，
+        否则一条失败会回滚后续所有迁移，破坏升级路径。
+        """
+        import logging
+        log = logging.getLogger(__name__)
         statements = (
             _POSTGRES_STATEMENTS if self.dialect == "postgres" else _SQLITE_STATEMENTS
         )
         with self.get_session() as session:
             for statement in statements:
-                session.execute(text(statement))
+                try:
+                    session.execute(text(statement))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("建表/迁移语句失败（可忽略，可能已存在）：%s", exc)
             session.commit()
 
 

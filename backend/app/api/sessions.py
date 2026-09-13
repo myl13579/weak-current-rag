@@ -33,18 +33,31 @@ class SessionSaveRequest(BaseModel):
 
 @router.get("")
 async def list_sessions(payload: dict = Depends(verify_token)):
-    return {"sessions": session_service.list_for_user(str(payload["sub"]))}
+    """当前用户的会话列表：按调用方角色过滤 session_type（admin/user 分离）。"""
+    return {
+        "sessions": session_service.list_for_user(
+            str(payload["sub"]), role=str(payload.get("role") or "user")
+        )
+    }
 
 
 @router.post("")
 async def save_session(req: SessionSaveRequest, payload: dict = Depends(verify_token)):
-    session_service.save(req.id, str(payload["sub"]), req.title, req.messages)
+    session_service.save(
+        req.id,
+        str(payload["sub"]),
+        req.title,
+        req.messages,
+        role=str(payload.get("role") or "user"),
+    )
     return {"status": "saved", "id": req.id}
 
 
 @router.get("/{session_id}")
 async def get_session(session_id: str, payload: dict = Depends(verify_token)):
-    session = session_service.get(session_id, str(payload["sub"]))
+    session = session_service.get(
+        session_id, str(payload["sub"]), role=str(payload.get("role") or "user")
+    )
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
     return session
@@ -55,7 +68,9 @@ async def delete_session(
     session_id: str, request: Request, payload: dict = Depends(verify_token)
 ):
     user_id = str(payload["sub"])
-    if not session_service.delete(session_id, user_id):
+    if not session_service.delete(
+        session_id, user_id, role=str(payload.get("role") or "user")
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
 
     behavior_service.log(
