@@ -64,6 +64,228 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 // ======================================================================
+// P1-6 401 统一处理 / WS 4401 不再无限重连
+// ======================================================================
+
+/** 受控 window 垫片：记录跳转与定时器，便于断言"是否还会重连" */
+interface FakeWindow {
+  location: {
+    protocol: string;
+    host: string;
+    pathname: string;
+    assign: (url: string) => void;
+  };
+  /** window.location.assign 的目标地址 */
+  assigned?: string;
+  /** setTimeout 被调用的次数（只记录不触发，让"是否安排重连"可断言） */
+  timers: Array<() => void>;
+}
+
+function installWindowShim(pathname = '/'): FakeWindow {
+  const w: FakeWindow = {
+    location: {
+      protocol: 'http:',
+      host: 'localhost:5173',
+      pathname,
+      assign: (url: string) => {
+        w.assigned = url;
+      },
+    },
+    timers: [],
+  };
+  (globalThis as Record<string, unknown>).window = {
+    location: w.location,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    setTimeout: (fn: () => void) => {
+      w.timers.push(fn);
+      return w.timers.length;
+    },
+    clearTimeout: () => {},
+  };
+  return w;
+}
+
+/** 最小 WebSocket 桩：手动触发 onopen / onclose */
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  static OPEN = 1;
+
+  readyState = 1;
+  sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(public readonly url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.readyState = 3;
+  }
+
+  static last(): FakeWebSocket {
+    return FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  }
+
+  static reset(): void {
+    FakeWebSocket.instances = [];
+  }
+}
+
+function assignedUrl(w: FakeWindow): string | undefined {
+  return w.assigned;
+}
+
+async function testP1_6_http_401(): Promise<void> {
+  console.log('\n--- P1-6 REST 401 统一处理 ---');
+
+  const w = installWindowShim('/');
+  installStorageShim('expired-token');
+  localStorage.setItem('wcr_user', JSON.stringify({ id: 'u1', username: 'a', role: 'user' }));
+
+  const http = await import('../src/api/http');
+
+  installFetchShim(() => jsonResponse({ detail: 'Invalid or expired token' }, 401));
+  let err: unknown = null;
+  try {
+    await http.unwrap(await fetch('/api/sessions'));
+  } catch (e) {
+    err = e;
+  }
+  check(err instanceof http.UnauthorizedError, '401 → 抛 UnauthorizedError');
+  check(localStorage.getItem('wcr_token') === null, '401 → token 已清除');
+  check(localStorage.getItem('wcr_user') === null, '401 → 本地用户信息已清除');
+  check(assignedUrl(w) === '/login', `401 → 跳转登录页（实际 ${assignedUrl(w)}）`);
+
+  // 登录页上的 401（账号密码错误）不得清登录态，否则会误伤已登录用户
+  installWindowShim('/login');
+  installStorageShim('keep-me');
+  installFetchShim(() => jsonResponse({ detail: '用户名或密码错误' }, 401));
+  let loginErr: unknown = null;
+  try {
+    await http.unwrap(await fetch('/api/auth/login'), { credentialsCheck: true });
+  } catch (e) {
+    loginErr = e;
+  }
+  check(
+    loginErr instanceof Error && !(loginErr instanceof http.UnauthorizedError),
+    'credentialsCheck:401 → 抛普通 Error（不是会话失效）',
+  );
+  check(localStorage.getItem('wcr_token') === 'keep-me', 'credentialsCheck:401 → 保留登录态');
+
+  // 403/404 仍走普通错误分支，且携带后端 detail
+  const w2 = installWindowShim('/');
+  installStorageShim('token');
+  installFetchShim(() => jsonResponse({ detail: 'Insufficient privileges' }, 403));
+  let forbidden: unknown = null;
+  try {
+    await http.unwrap(await fetch('/api/admin/users'));
+  } catch (e) {
+    forbidden = e;
+  }
+  check(
+    forbidden instanceof Error && (forbidden as Error).message === 'Insufficient privileges',
+    '403 → 普通 Error 且取用后端 detail',
+  );
+  check(localStorage.getItem('wcr_token') === 'token', '403 不清除登录态');
+  check(assignedUrl(w2) === undefined, '403 不触发跳转');
+}
+
+async function testP1_6_ws_4401(): Promise<void> {
+  console.log('\n--- P1-6 WS 4401 停止重连 ---');
+
+  const { ChatSocket } = await import('../src/ws/client');
+  const g = globalThis as Record<string, unknown>;
+
+  // 1) 无 token：不建立连接，直接交由上层处理登录态
+  installWindowShim('/');
+  installStorageShim();
+  g.WebSocket = FakeWebSocket;
+  FakeWebSocket.reset();
+  let unauthorized = 0;
+  new ChatSocket({ onUnauthorized: () => (unauthorized += 1) }).connect();
+  check(FakeWebSocket.instances.length === 0, '无 token 时不发起 WebSocket 连接');
+  check(unauthorized === 1, '无 token 时回调 onUnauthorized（交由上层登出）');
+
+  // 2) 4401：停止重连并回调 onUnauthorized
+  const w = installWindowShim('/');
+  installStorageShim('valid-token');
+  FakeWebSocket.reset();
+  unauthorized = 0;
+  const socket = new ChatSocket({ onUnauthorized: () => (unauthorized += 1) });
+  socket.connect();
+  const ws = FakeWebSocket.last();
+  check(FakeWebSocket.instances.length === 1, '有 token 时建立连接');
+  ws.onopen?.();
+  check(
+    ws.sent.some(m => m.includes('"type":"auth"')),
+    '连接建立后首帧发送 auth（token 不进 URL）',
+  );
+
+  const timersBefore = w.timers.length;
+  ws.onclose?.({ code: 4401 });
+  check(unauthorized === 1, '4401 → 回调 onUnauthorized');
+  check(
+    w.timers.length === timersBefore && FakeWebSocket.instances.length === 1,
+    '4401 → 不安排重连（修复前会无限指数退避重连）',
+  );
+
+  // 3) 普通断线（如 1006）仍应重连
+  const w2 = installWindowShim('/');
+  installStorageShim('valid-token');
+  FakeWebSocket.reset();
+  unauthorized = 0;
+  const socket2 = new ChatSocket({ onUnauthorized: () => (unauthorized += 1) });
+  socket2.connect();
+  const ws2 = FakeWebSocket.last();
+  const timersBefore2 = w2.timers.length;
+  ws2.onclose?.({ code: 1006 });
+  check(
+    w2.timers.length === timersBefore2 + 1,
+    '普通断线 → 安排一次重连（退避策略未破坏）',
+  );
+  check(unauthorized === 0, '普通断线不触发登出');
+
+  // 4) 主动 close() 不重连
+  const w3 = installWindowShim('/');
+  installStorageShim('valid-token');
+  FakeWebSocket.reset();
+  const socket3 = new ChatSocket({});
+  socket3.connect();
+  const ws3 = FakeWebSocket.last();
+  const timersBefore3 = w3.timers.length;
+  socket3.close();
+  ws3.onclose?.({ code: 1006 });
+  check(w3.timers.length === timersBefore3, '主动 close() 后不重连');
+
+  socket.close();
+  socket2.close();
+  socket3.close();
+}
+
+/** 回归：登出必须同时清理 token 与本地用户信息，避免半登录态残留 */
+async function testP1_4_logout_clears_session(): Promise<void> {
+  console.log('\n--- P1-4 登出清理完整登录态 ---');
+
+  installWindowShim('/');
+  installStorageShim('a-token');
+  localStorage.setItem('wcr_user', JSON.stringify({ id: 'u1', username: 'a', role: 'admin' }));
+  const auth = await import('../src/api/auth');
+  const http = await import('../src/api/http');
+  auth.logout();
+  check(localStorage.getItem('wcr_token') === null, '登出清除 token');
+  check(localStorage.getItem('wcr_user') === null, '登出清除本地用户信息（原实现残留）');
+  check(http.authHeaders().Authorization === undefined, '登出后不再附带 Authorization');
+}
+
+// ======================================================================
 // P0-2 新建会话时，首轮问答必须携带新会话 id
 // ======================================================================
 
@@ -188,6 +410,7 @@ async function testRegressionAuthApi(): Promise<void> {
 
   installStorageShim();
   const auth = await import('../src/api/auth');
+  const http = await import('../src/api/http');
 
   installFetchShim(() =>
     jsonResponse({
@@ -197,7 +420,7 @@ async function testRegressionAuthApi(): Promise<void> {
   );
   const user = await auth.login('alice', 'Str0ng-Pass');
   check(user.username === 'alice' && user.role === 'user', '登录成功并返回用户信息');
-  check(auth.authHeaders().Authorization === 'Bearer jwt-token', 'token 已写入本地存储');
+  check(http.authHeaders().Authorization === 'Bearer jwt-token', 'token 已写入本地存储');
 
   installFetchShim(() =>
     jsonResponse({
@@ -217,14 +440,18 @@ async function testRegressionAuthApi(): Promise<void> {
   check(sessions.length === 1 && sessions[0].id === 's1', '会话列表解析正常');
 
   auth.logout();
-  check(!auth.authHeaders().Authorization, '登出后不再附带 Authorization 头');
+  check(!http.authHeaders().Authorization, '登出后不再附带 Authorization 头');
 }
 
 async function main(): Promise<void> {
+  installWindowShim('/');
   installStorageShim();
   testP0_2_ensure_active_session();
   testP0_2_messages_land_in_resolved_session();
   await testP0_3_session_api_errors();
+  await testP1_6_http_401();
+  await testP1_6_ws_4401();
+  await testP1_4_logout_clears_session();
   await testRegressionAuthApi();
 
   console.log(`\n通过 ${pass} 项，失败 ${failed.length} 项`);

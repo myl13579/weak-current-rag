@@ -6,7 +6,7 @@ import {
   KeyOutlined, IdcardOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { isAdmin as isCurrentUserAdmin, getCurrentUser, clearCurrentUser } from '../auth/user';
+import { isAdmin as isCurrentUserAdmin, getCurrentUser } from '../auth/user';
 import { logout } from '../api/auth';
 import { ProfileModal } from './ProfileModal';
 
@@ -37,8 +37,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   };
 
   const handleLogout = () => {
-    logout();
-    clearCurrentUser();
+    logout(); // 同时清理 token 与本地用户信息
     navigate('/login', { replace: true });
   };
 

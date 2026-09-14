@@ -1,12 +1,12 @@
 /**
  * 认证 / 个人资料 / 会话 REST 客户端（M5）
  *
- * 统一在此处注入 Authorization 头，业务组件不直接接触 token。
+ * 鉴权头、解包与 401 处理统一由 `api/http.ts` 提供，业务组件不直接接触 token。
  */
-import { clearToken, getToken, setToken } from '../auth/token';
+import { clearToken, setToken } from '../auth/token';
+import { clearCurrentUser } from '../auth/user';
 import type { Reference } from '../types';
-
-const BASE = '/api';
+import { BASE, authHeaders, unwrap } from './http';
 
 export interface AuthUser {
   id: string;
@@ -52,32 +52,14 @@ export interface SessionDetail {
   updated_at: string;
 }
 
-export function authHeaders(): Record<string, string> {
-  const token = getToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
-async function unwrap<T>(resp: Response): Promise<T> {
-  if (!resp.ok) {
-    let detail = `请求失败 (${resp.status})`;
-    try {
-      const body = (await resp.json()) as { detail?: string };
-      if (body?.detail) detail = body.detail;
-    } catch {
-      /* 响应体非 JSON，保留默认信息 */
-    }
-    throw new Error(detail);
-  }
-  return (await resp.json()) as T;
-}
-
 export async function login(username: string, password: string): Promise<AuthUser> {
   const resp = await fetch(`${BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   });
-  const data = await unwrap<AuthResponse>(resp);
+  // 此处的 401 是「账号密码错误」，不是会话过期，故不清登录态
+  const data = await unwrap<AuthResponse>(resp, { credentialsCheck: true });
   setToken(data.token);
   return data.user;
 }
@@ -92,13 +74,15 @@ export async function register(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password, nickname }),
   });
-  const data = await unwrap<AuthResponse>(resp);
+  const data = await unwrap<AuthResponse>(resp, { credentialsCheck: true });
   setToken(data.token);
   return data.user;
 }
 
+/** 清除登录态：token 与当前用户信息一并清理，避免残留半登录态 */
 export function logout(): void {
   clearToken();
+  clearCurrentUser();
 }
 
 export async function getProfile(): Promise<AuthUser> {

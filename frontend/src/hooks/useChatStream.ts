@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { saveSession } from '../api/auth';
+import { handleUnauthorized } from '../api/http';
 import { useChatStore } from '../store/chatStore';
 import { ChatSocket } from '../ws/client';
 
@@ -50,6 +51,12 @@ export function useChatStream() {
         persistActiveSession();
       },
       onCancelled: () => useChatStore.getState().setLoading(false),
+      onUnauthorized: () => {
+        // 登录态已失效：停止loading 并清理凭据回到登录页，避免用户停留在
+        // 持续报错/反复重连的页面（代码审查 P1-6）
+        useChatStore.getState().setLoading(false);
+        handleUnauthorized();
+      },
       onError: message => {
         const store = useChatStore.getState();
         store.finalizeLastMessage(`❌ ${message}`, []);

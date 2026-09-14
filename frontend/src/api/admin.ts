@@ -4,7 +4,7 @@
  * 所有接口均要求 admin 角色，由后端 require_role("admin") 依赖强制；
  * 前端调用入口仅作辅助，实际失败将由后端返回 403。
  */
-import { authHeaders } from './auth';
+import { authHeaders, unwrap } from './http';
 
 const BASE = '/api/admin';
 
@@ -58,20 +58,6 @@ export interface AdminConversationSummary {
 export interface AdminConversationDetail extends AdminConversationSummary {
   /** 历史会话消息按 `list[dict]` 原样存取，字段不保证齐全 */
   messages: Array<{ role?: string; content?: string }>;
-}
-
-async function unwrap<T>(resp: Response): Promise<T> {
-  if (!resp.ok) {
-    let detail = `请求失败 (${resp.status})`;
-    try {
-      const body = (await resp.json()) as { detail?: string };
-      if (body?.detail) detail = body.detail;
-    } catch {
-      /* 忽略非 JSON 响应 */
-    }
-    throw new Error(detail);
-  }
-  return (await resp.json()) as T;
 }
 
 // --------------------------- 用户 ---------------------------

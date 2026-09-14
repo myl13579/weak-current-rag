@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Card, Form, Input, Typography, message } from 'antd';
 import { LockOutlined, UserOutlined, CrownOutlined, ArrowLeftOutlined } from '@ant-design/icons';
-import { login } from '../api/auth';
+import { login, logout } from '../api/auth';
 import { setCurrentUser, isAdmin } from '../auth/user';
 
 const { Title, Text } = Typography;
@@ -28,6 +28,10 @@ export const AdminLoginPage: React.FC = () => {
     try {
       const user = await login(values.username, values.password);
       if (user.role !== 'admin') {
+        // login() 已写入 token：非管理员必须立刻清理，否则会留下
+        // 「isAuthenticated 为真但 getCurrentUser 为 null」的半登录态，
+        // 用户既进不了后台、又看不到自己的账号信息（代码审查 P1-4）。
+        logout();
         form.resetFields(['password']);
         message.error('该账号不是管理员，请使用普通用户登录', 4);
         return;

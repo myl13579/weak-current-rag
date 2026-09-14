@@ -42,14 +42,16 @@ export const ProfileModal: React.FC<Props> = ({ open, onClose }) => {
     }
   }, [open]);
 
-  const refreshLocalUser = () => {
+  /** 同步本地缓存。昵称必须由调用方传入服务端返回值 —— 组件内的 profile
+   *  是本次渲染的旧快照，用它写回会让本地缓存落后于服务端（P1-5）。 */
+  const refreshLocalUser = (nickname: string | null | undefined) => {
     const cur = getCurrentUser();
     if (!cur) return;
     const next: CurrentUser = {
       id: cur.id,
       username: cur.username,
       role: cur.role,
-      nickname: profile?.nickname ?? cur.nickname,
+      nickname: nickname ?? cur.nickname,
     };
     setCurrentUser(next);
   };
@@ -59,7 +61,7 @@ export const ProfileModal: React.FC<Props> = ({ open, onClose }) => {
     try {
       const updated = await updateProfile({ nickname: values.nickname });
       setProfile(updated);
-      refreshLocalUser();
+      refreshLocalUser(updated.nickname);
       message.success('昵称已更新');
     } catch (err) {
       message.error(err instanceof Error ? err.message : '更新失败');

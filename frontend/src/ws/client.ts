@@ -40,12 +40,16 @@ export interface ChatSocketHandlers {
   onDone?: (frame: DoneFrame) => void;
   onCancelled?: () => void;
   onError?: (message: string) => void;
+  /** 登录态失效（无 token / 服务端 4401）：上层应清理凭据并回到登录页 */
+  onUnauthorized?: () => void;
   onOpen?: () => void;
   onClose?: () => void;
 }
 
 const HEARTBEAT_MS = 30_000;
 const MAX_BACKOFF_MS = 30_000;
+/** 服务端定义的「认证失败/过期」关闭码，见 docs/ws-protocol.md §4 */
+const WS_CLOSE_UNAUTHORIZED = 4401;
 
 function buildUrl(): string {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -65,7 +69,8 @@ export class ChatSocket {
   connect(): void {
     const token = getToken();
     if (!token) {
-      this.handlers.onError?.('未登录或登录已过期，请重新登录。');
+      // 无凭据时重连必然失败，直接交由上层处理登录态
+      this.handlers.onUnauthorized?.();
       return;
     }
 
@@ -110,9 +115,16 @@ export class ChatSocket {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = event => {
       this.stopHeartbeat();
       this.handlers.onClose?.();
+      // 4401 = 认证失败/过期：凭据已失效，重连只会反复被拒（原实现会无限
+      // 退避重连并把用户留在报错页面），改为停止重连并交由上层登出（P1-6）
+      if (event.code === WS_CLOSE_UNAUTHORIZED) {
+        this.manualClose = true;
+        this.handlers.onUnauthorized?.();
+        return;
+      }
       if (!this.manualClose) this.scheduleReconnect();
     };
 

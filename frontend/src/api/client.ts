@@ -1,21 +1,4 @@
-import { authHeaders } from './auth';
-
-const BASE_URL = '/api';
-
-/** 统一解包：非 2xx 抛错（从响应体 detail 取可读信息，避免 403/404 静默成功）。 */
-async function unwrap<T>(resp: Response): Promise<T> {
-  if (!resp.ok) {
-    let detail = `请求失败 (${resp.status})`;
-    try {
-      const body = (await resp.json()) as { detail?: string };
-      if (body?.detail) detail = body.detail;
-    } catch {
-      /* 响应体非 JSON，保留默认信息 */
-    }
-    throw new Error(detail);
-  }
-  return (await resp.json()) as T;
-}
+import { BASE, authHeaders, unwrap } from './http';
 
 export async function uploadDocument(
   file: File,
@@ -34,7 +17,7 @@ export async function uploadDocument(
   form.append('strategy', strategy);
   if (chunkSize !== undefined) form.append('chunk_size', String(chunkSize));
   if (chunkOverlap !== undefined) form.append('chunk_overlap', String(chunkOverlap));
-  const resp = await fetch(`${BASE_URL}/knowledge/upload`, {
+  const resp = await fetch(`${BASE}/knowledge/upload`, {
     method: 'POST',
     headers: { ...authHeaders() }, // 需 admin 角色
     body: form,
@@ -45,14 +28,14 @@ export async function uploadDocument(
 export async function listDocuments(): Promise<{
   documents: Array<{ filename: string; chunks: number; updated_at: string }>;
 }> {
-  const resp = await fetch(`${BASE_URL}/knowledge/list`, {
+  const resp = await fetch(`${BASE}/knowledge/list`, {
     headers: { ...authHeaders() }, // 需登录
   });
   return unwrap(resp);
 }
 
 export async function deleteDocument(filename: string): Promise<void> {
-  const resp = await fetch(`${BASE_URL}/knowledge/delete?filename=${encodeURIComponent(filename)}`, {
+  const resp = await fetch(`${BASE}/knowledge/delete?filename=${encodeURIComponent(filename)}`, {
     method: 'DELETE',
     headers: { ...authHeaders() }, // 需 admin 角色
   });
