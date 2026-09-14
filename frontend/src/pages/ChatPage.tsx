@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Input, Button, Card, Space, Tag, Select, Typography, Tooltip } from 'antd';
 import {
-  SendOutlined, UserOutlined, RobotOutlined, DeleteOutlined,
+  SendOutlined, UserOutlined, RobotOutlined, DeleteOutlined, StopOutlined,
 } from '@ant-design/icons';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -39,7 +39,7 @@ const ThinkingDots: React.FC = () => (
 
 export const ChatPage: React.FC = () => {
   const {
-    messages, loading, role, setRole, sendMessage, clearMessages,
+    messages, loading, role, setRole, sendMessage, cancel, clearMessages,
     sessions, activeSessionId, switchSession, createSession,
   } = useChatStream();
   const [input, setInput] = useState('');
@@ -209,19 +209,28 @@ export const ChatPage: React.FC = () => {
                         return (
                           <>
                             <Text style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                              参考来源（{unique.length} 个文件）
+                              参考来源（{unique.length} 个文件）· 数值为检索相关度
                             </Text>
                             <div style={{ marginTop: 4 }}>
                               {unique.slice(0, 4).map((item, ri) => {
                                 const pct = Math.round(item.score * 100);
-                                const color = pct >= 70 ? '#52c41a' : pct >= 40 ? '#faad14' : '#999';
                                 return (
-                                  <Tag key={ri} className="ref-tag" style={{ borderColor: color }}>
-                                    {item.label}
-                                    <span style={{ color, marginLeft: 4, fontWeight: 600 }}>
-                                      {pct}%
-                                    </span>
-                                  </Tag>
+                                  <Tooltip
+                                    key={ri}
+                                    title="检索相关度，非置信度；关键词与向量两路的分值量纲不同，不可直接比较"
+                                  >
+                                    <Tag className="ref-tag">
+                                      {item.label}
+                                      <span
+                                        style={{
+                                          color: 'var(--text-tertiary)',
+                                          marginLeft: 4,
+                                        }}
+                                      >
+                                        {pct}%
+                                      </span>
+                                    </Tag>
+                                  </Tooltip>
                                 );
                               })}
                               {unique.length > 4 && (
@@ -263,15 +272,25 @@ export const ChatPage: React.FC = () => {
               disabled={loading}
               className="chat-textarea"
             />
-            <Button
-              type="primary"
-              icon={<SendOutlined />}
-              onClick={handleSend}
-              loading={loading}
-              className="send-btn"
-            >
-              发送
-            </Button>
+            {loading ? (
+              <Button
+                danger
+                icon={<StopOutlined />}
+                onClick={cancel}
+                className="send-btn"
+              >
+                停止
+              </Button>
+            ) : (
+              <Button
+                type="primary"
+                icon={<SendOutlined />}
+                onClick={handleSend}
+                className="send-btn"
+              >
+                发送
+              </Button>
+            )}
           </div>
           <Text style={{ fontSize: 11, color: 'var(--text-tertiary)', textAlign: 'center', display: 'block', marginTop: 6 }}>
             AI 助手回答仅供参考，关键决策请核实原始规范文档

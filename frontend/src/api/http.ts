@@ -37,28 +37,37 @@ export function handleUnauthorized(): void {
 }
 
 /**
- * 统一解包：非 2xx 抛错（从响应体 detail 取可读信息，避免静默成功）。
+ * 校验响应状态：非 2xx 抛错（从响应体 detail 取可读信息，避免静默成功）。
  *
  * @param credentialsCheck 该端点是「校验凭据」的（登录/注册），其 401 表示
  *   账号密码错误而非会话过期，此时不得清登录态或跳转登录页。
  */
+export async function ensureOk(
+  resp: Response,
+  options?: { credentialsCheck?: boolean },
+): Promise<void> {
+  if (resp.ok) return;
+
+  if (resp.status === 401 && !options?.credentialsCheck) {
+    handleUnauthorized();
+    throw new UnauthorizedError();
+  }
+
+  let detail = `请求失败 (${resp.status})`;
+  try {
+    const body = (await resp.json()) as { detail?: string };
+    if (body?.detail) detail = body.detail;
+  } catch {
+    /* 响应体非 JSON，保留默认信息 */
+  }
+  throw new Error(detail);
+}
+
+/** 解包 JSON 出参：状态校验 + 解析。非 JSON 出参请直接用 `ensureOk`。 */
 export async function unwrap<T>(
   resp: Response,
   options?: { credentialsCheck?: boolean },
 ): Promise<T> {
-  if (!resp.ok) {
-    if (resp.status === 401 && !options?.credentialsCheck) {
-      handleUnauthorized();
-      throw new UnauthorizedError();
-    }
-    let detail = `请求失败 (${resp.status})`;
-    try {
-      const body = (await resp.json()) as { detail?: string };
-      if (body?.detail) detail = body.detail;
-    } catch {
-      /* 响应体非 JSON，保留默认信息 */
-    }
-    throw new Error(detail);
-  }
+  await ensureOk(resp, options);
   return (await resp.json()) as T;
 }

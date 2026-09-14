@@ -5,25 +5,30 @@ import {
 import { UserOutlined, CameraOutlined } from '@ant-design/icons';
 import { getProfile, updateProfile, uploadAvatar } from '../api/auth';
 import { getCurrentUser, setCurrentUser, CurrentUser } from '../auth/user';
+import { useAvatarUrl } from '../hooks/useAvatarUrl';
 
 const { Text } = Typography;
 
 interface Props {
   open: boolean;
   onClose: () => void;
+  /** 资料更新后通知外层重新读取本地用户信息（顶栏昵称/头像随之刷新） */
+  onUpdated?: () => void;
 }
 
 /**
  * 个人资料弹窗：修改昵称 / 修改密码 / 上传头像。
- * 后端接口早已存在（GET/PUT /api/user/profile、POST /api/user/avatar），
- * 此前前端未提供入口，本组件补齐 UI。
+ *
+ * 头像展示：`/api/user/avatar` 需要鉴权头，故经 useAvatarUrl 拉 Blob 后以
+ * objectURL 渲染（上传前该接口是「半实现」——只能上传、无法显示）。
  */
-export const ProfileModal: React.FC<Props> = ({ open, onClose }) => {
-  const [profile, setProfile] = useState<{ nickname?: string | null } | null>(null);
+export const ProfileModal: React.FC<Props> = ({ open, onClose, onUpdated }) => {
+  const [profile, setProfile] = useState<{ nickname?: string | null; avatar_key?: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [profileForm] = Form.useForm();
   const [pwdForm] = Form.useForm();
+  const avatarUrl = useAvatarUrl(profile?.avatar_key);
 
   const load = async () => {
     try {
@@ -42,18 +47,22 @@ export const ProfileModal: React.FC<Props> = ({ open, onClose }) => {
     }
   }, [open]);
 
-  /** 同步本地缓存。昵称必须由调用方传入服务端返回值 —— 组件内的 profile
-   *  是本次渲染的旧快照，用它写回会让本地缓存落后于服务端（P1-5）。 */
-  const refreshLocalUser = (nickname: string | null | undefined) => {
+  /** 同步本地缓存。昵称与头像 key 必须由调用方传入服务端返回值 —— 组件内的
+   *  profile 是本次渲染的旧快照，用它写回会让本地缓存落后于服务端（P1-5）。 */
+  const refreshLocalUser = (
+    next: { nickname?: string | null; avatar_key?: string | null },
+  ) => {
     const cur = getCurrentUser();
     if (!cur) return;
-    const next: CurrentUser = {
+    const merged: CurrentUser = {
       id: cur.id,
       username: cur.username,
       role: cur.role,
-      nickname: nickname ?? cur.nickname,
+      nickname: next.nickname ?? cur.nickname,
+      avatar_key: next.avatar_key ?? cur.avatar_key,
     };
-    setCurrentUser(next);
+    setCurrentUser(merged);
+    onUpdated?.();
   };
 
   const handleNickname = async (values: { nickname?: string }) => {
@@ -61,7 +70,7 @@ export const ProfileModal: React.FC<Props> = ({ open, onClose }) => {
     try {
       const updated = await updateProfile({ nickname: values.nickname });
       setProfile(updated);
-      refreshLocalUser(updated.nickname);
+      refreshLocalUser(updated);
       message.success('昵称已更新');
     } catch (err) {
       message.error(err instanceof Error ? err.message : '更新失败');
@@ -86,7 +95,11 @@ export const ProfileModal: React.FC<Props> = ({ open, onClose }) => {
   const handleAvatar = async (file: File) => {
     setUploading(true);
     try {
-      await uploadAvatar(file);
+      const { avatar_key } = await uploadAvatar(file);
+      // 同步刷新 profile 与本地缓存：avatar_key 变化会驱动 useAvatarUrl 重新拉取，
+      // 否则上传成功但界面仍是旧头像（或一直为空）
+      setProfile(prev => ({ ...prev, avatar_key }));
+      refreshLocalUser({ avatar_key });
       message.success('头像已上传');
     } catch (err) {
       message.error(err instanceof Error ? err.message : '头像上传失败');
@@ -113,7 +126,7 @@ export const ProfileModal: React.FC<Props> = ({ open, onClose }) => {
             children: (
               <Space direction="vertical" style={{ width: '100%' }} size="middle">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                  <Avatar size={56} icon={<UserOutlined />} />
+                  <Avatar size={56} src={avatarUrl ?? undefined} icon={<UserOutlined />} />
                   <Upload
                     showUploadList={false}
                     beforeUpload={handleAvatar as unknown as (f: File) => boolean}

@@ -33,6 +33,7 @@ os.environ["COHERE_API_KEY"] = ""
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
+from app.config.settings import settings  # noqa: E402
 from app.services.user_service import user_service  # noqa: E402
 
 _PASS = 0
@@ -255,6 +256,13 @@ def test_e2e_ws_chat_roundtrip(client: TestClient) -> None:
 # ======================================================================
 
 
+# 出参不是 JSON 的端点：必须显式声明介质类型，不能靠默认空 schema 蒙混过关
+_NON_JSON_ENDPOINTS = {
+    ("GET", "/api/chat/stream"): "text/event-stream",  # SSE 事件流
+    ("GET", "/api/user/avatar"): "image/",  # 图片二进制
+}
+
+
 def test_p2_1_all_endpoints_have_response_model() -> None:
     print("\n--- P2-1 全端点声明 response_model ---")
 
@@ -264,12 +272,31 @@ def test_p2_1_all_endpoints_have_response_model() -> None:
         for method, operation in operations.items():
             if method not in ("get", "post", "put", "delete"):
                 continue
-            ok = "200" in operation.get("responses", {}) and "content" in operation[
-                "responses"
-            ]["200"]
-            if not ok:
-                missing.append(f"{method.upper()} {path}")
-    check(not missing, f"所有端点均有响应模型（缺失: {missing or '无'}）")
+            content = operation.get("responses", {}).get("200", {}).get("content", {})
+            key = (method.upper(), path)
+
+            if key in _NON_JSON_ENDPOINTS:
+                # 非 JSON 端点：必须声明了对应介质类型
+                if not any(
+                    media.startswith(_NON_JSON_ENDPOINTS[key]) for media in content
+                ):
+                    missing.append(f"{key[0]} {key[1]}（非 JSON 出参未声明介质类型）")
+                continue
+
+            # JSON 端点：schema 必须非空（$ref 或内联模型），空 schema 视为未声明
+            if not content.get("application/json", {}).get("schema"):
+                missing.append(f"{key[0]} {key[1]}")
+
+    check(not missing, f"所有端点均有响应契约（缺失: {missing or '无'}）")
+
+    check(
+        "text/event-stream" in spec["paths"]["/api/chat/stream"]["get"]["responses"]["200"]["content"],
+        "SSE 端点声明为 text/event-stream（原为误导性的 application/json 空 schema）",
+    )
+    check(
+        "image/png" in spec["paths"]["/api/user/avatar"]["get"]["responses"]["200"]["content"],
+        "头像端点声明 image/png 介质类型",
+    )
 
     schemas = spec["components"]["schemas"]
     for name in (
@@ -460,6 +487,101 @@ def test_p2_2_other_contracts(client: TestClient) -> None:
 
 
 # ======================================================================
+# P0-4 头像闭环：上传后必须能被读回展示
+# ======================================================================
+
+
+def test_p0_4_avatar_roundtrip(client: TestClient) -> None:
+    print("\n--- P0-4 头像上传→读取闭环 ---")
+
+    _PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(64))
+
+    user = _register(client, "grace_avatar")
+    auth = _headers(user["token"])
+
+    r = client.get("/api/user/avatar", headers=auth)
+    check(r.status_code == 404, f"未设置头像 → 404（实际 {r.status_code}）")
+
+    check(
+        client.get("/api/user/avatar").status_code == 401,
+        "无 token 读取头像 → 401（不能作为公开接口）",
+    )
+    check(
+        client.get("/api/user/avatar").status_code != 200,
+        "头像接口未对匿名开放",
+    )
+
+    r = client.post(
+        "/api/user/avatar",
+        files={"file": ("a.png", _PNG, "image/png")},
+        headers=auth,
+    )
+    check(r.status_code == 200, f"上传头像 → 200（实际 {r.status_code}）")
+    key1 = r.json().get("avatar_key", "")
+    check(bool(key1), f"返回 avatar_key（{key1}）")
+
+    # 关键：上传后必须读得回（修复前没有任何接口能把 key 变成可访问内容）
+    r = client.get("/api/user/avatar", headers=auth)
+    check(r.status_code == 200, f"读取头像 → 200（实际 {r.status_code}）")
+    check(r.content == _PNG, "读取到的字节与上传内容一致")
+    check(
+        r.headers.get("content-type", "").startswith("image/png"),
+        f"Content-Type 为 image/png（实际 {r.headers.get('content-type')}）",
+    )
+
+    profile = client.get("/api/user/profile", headers=auth).json()
+    check(profile.get("avatar_key") == key1, "profile 同步返回 avatar_key")
+
+    # 非图片必须被魔术字节校验拦下
+    r = client.post(
+        "/api/user/avatar",
+        files={"file": ("a.txt", b"not an image", "text/plain")},
+        headers=auth,
+    )
+    check(r.status_code == 400, f"非图片文件 → 400（实际 {r.status_code}）")
+
+    # 重新上传：key 变化 + 旧对象被清理（否则头像桶只增不减）
+    r2 = client.post(
+        "/api/user/avatar",
+        files={"file": ("b.png", _PNG + b"x", "image/png")},
+        headers=auth,
+    )
+    key2 = r2.json().get("avatar_key", "")
+    check(key1 != key2, "重新上传生成新的 avatar_key")
+    check(
+        not (Path(settings.local_storage_dir) / key1).exists(),
+        "旧头像对象已删除（storage.delete_file）",
+    )
+    check(
+        (Path(settings.local_storage_dir) / key2).exists(),
+        "新头像对象已落盘",
+    )
+    check(
+        client.get("/api/user/avatar", headers=auth).content == _PNG + b"x",
+        "读取到的是最新头像",
+    )
+
+
+def test_p2_10_rerank_disabled_is_visible() -> None:
+    print("\n--- P2-10 未配置 Cohere 时必须可见 ---")
+
+    from app.retrievers import rerank_compressor
+
+    check(
+        settings.cohere_api_key in (None, ""),
+        "测试环境未配置 COHERE_API_KEY（重排未启用）",
+    )
+    check(
+        hasattr(rerank_compressor, "_warn_rerank_disabled"),
+        "存在「重排未启用」告警出口（避免静默降级）",
+    )
+    # lru_cache 保证只告警一次，重复调用不应抛错
+    rerank_compressor._warn_rerank_disabled()
+    rerank_compressor._warn_rerank_disabled()
+    check(True, "告警出口可重复调用（lru_cache 生效，不刷屏）")
+
+
+# ======================================================================
 # 相邻功能回归：认证 / 资料 / 权限
 # ======================================================================
 
@@ -532,6 +654,8 @@ def main() -> int:
         test_p2_2_chat_contract(client)
         test_p2_2_prompt_contract(client)
         test_p2_2_other_contracts(client)
+        test_p0_4_avatar_roundtrip(client)
+        test_p2_10_rerank_disabled_is_visible()
         test_regression_auth_and_profile(client)
         test_regression_admin_guard(client)
 

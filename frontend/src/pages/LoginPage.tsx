@@ -32,6 +32,7 @@ export const LoginPage: React.FC = () => {
         username: user.username,
         role: user.role,
         nickname: user.nickname,
+        avatar_key: user.avatar_key,
       });
       message.success(tab === 'login' ? '登录成功' : '注册成功，已自动登录');
       navigate('/', { replace: true });

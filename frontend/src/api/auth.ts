@@ -6,7 +6,7 @@
 import { clearToken, setToken } from '../auth/token';
 import { clearCurrentUser } from '../auth/user';
 import type { Reference } from '../types';
-import { BASE, authHeaders, unwrap } from './http';
+import { BASE, authHeaders, ensureOk, unwrap } from './http';
 
 export interface AuthUser {
   id: string;
@@ -111,6 +111,19 @@ export async function uploadAvatar(file: File): Promise<{ avatar_key: string }> 
     body: form,
   });
   return unwrap<{ avatar_key: string }>(resp);
+}
+
+/**
+ * 拉取当前用户头像二进制（未设置头像时后端返回 404）。
+ *
+ * 不能用 `unwrap`（它会按 JSON 解析）；也不能把该接口直接写进 `<img src>`——
+ * 浏览器不会为图片请求带上 Bearer 令牌，而把 token 放进 URL 会落进访问日志。
+ * 状态码语义复用 `ensureOk`，与其它接口保持一致的 401 处理。
+ */
+export async function fetchAvatarBlob(): Promise<Blob> {
+  const resp = await fetch(`${BASE}/user/avatar`, { headers: authHeaders() });
+  await ensureOk(resp);
+  return resp.blob();
 }
 
 export async function listSessions(): Promise<SessionSummary[]> {

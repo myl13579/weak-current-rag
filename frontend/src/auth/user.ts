@@ -12,6 +12,8 @@ export interface CurrentUser {
   username: string;
   role: string;
   nickname?: string | null;
+  /** 头像对象 key；仅作「是否需要拉取头像」的判据，不直接用于渲染 URL */
+  avatar_key?: string | null;
 }
 
 export function setCurrentUser(user: CurrentUser): void {

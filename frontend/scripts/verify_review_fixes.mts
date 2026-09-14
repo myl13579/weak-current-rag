@@ -271,6 +271,61 @@ async function testP1_6_ws_4401(): Promise<void> {
 }
 
 /** 回归：登出必须同时清理 token 与本地用户信息，避免半登录态残留 */
+/** P0-4 头像前端：带鉴权拉取 Blob，未设置头像时回退默认头像 */
+async function testP0_4_avatar_client(): Promise<void> {
+  console.log('\n--- P0-4 前端头像拉取 ---');
+
+  installWindowShim('/');
+  installStorageShim('seed-token');
+  const auth = await import('../src/api/auth');
+
+  // 未设置头像（404）：应 reject，由 useAvatarUrl 回退默认头像
+  installFetchShim(() => new Response('', { status: 404 }));
+  let rejected = false;
+  try {
+    await auth.fetchAvatarBlob();
+  } catch {
+    rejected = true;
+  }
+  check(rejected, '未设置头像（404）→ reject（调用方回退默认头像，不弹错）');
+
+  // 有头像：返回图片 Blob
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  installFetchShim(
+    () => new Response(bytes, { status: 200, headers: { 'Content-Type': 'image/png' } }),
+  );
+  const blob = await auth.fetchAvatarBlob();
+  check(blob instanceof Blob && blob.size === bytes.length, '返回 Blob 且字节数正确');
+  check(blob.type === 'image/png', `保留媒体类型（实际 ${blob.type}）`);
+
+  const last = fetchCalls().at(-1);
+  const headers = (last?.init?.headers ?? {}) as Record<string, string>;
+  check(
+    headers.Authorization === 'Bearer seed-token',
+    '携带 Authorization 头（图片请求不会自动带令牌，故必须显式拉取）',
+  );
+  check(
+    !(last?.url ?? '').includes('token'),
+    'token 不出现在 URL 中（避免落进访问日志）',
+  );
+
+  // 401 仍走统一登录态处理
+  const w = installWindowShim('/');
+  installStorageShim('expired');
+  installFetchShim(() => new Response('', { status: 401 }));
+  let unauthorized = false;
+  try {
+    await auth.fetchAvatarBlob();
+  } catch {
+    unauthorized = true;
+  }
+  check(unauthorized, '头像接口 401 → 抛错');
+  check(
+    localStorage.getItem('wcr_token') === null && w.assigned === '/login',
+    '头像接口 401 与其它接口一致：清凭据并跳登录页（ensureOk 单一出口）',
+  );
+}
+
 async function testP1_4_logout_clears_session(): Promise<void> {
   console.log('\n--- P1-4 登出清理完整登录态 ---');
 
@@ -451,6 +506,7 @@ async function main(): Promise<void> {
   await testP0_3_session_api_errors();
   await testP1_6_http_401();
   await testP1_6_ws_4401();
+  await testP0_4_avatar_client();
   await testP1_4_logout_clears_session();
   await testRegressionAuthApi();
 

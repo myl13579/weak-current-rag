@@ -42,7 +42,21 @@ async def ask_question(req: ChatRequest, payload: dict = Depends(verify_token)):
     return result
 
 
-@router.get("/stream")
+# 出参是 SSE 事件流（token* / done），无法用 Pydantic 模型描述；
+# 显式声明介质类型，否则 /docs 会把它误标成 application/json 空 schema。
+_SSE_RESPONSES = {
+    200: {
+        "description": "SSE 事件流：若干 `token` 事件后以一个 `done` 事件结束",
+        "content": {"text/event-stream": {}},
+    }
+}
+
+
+@router.get(
+    "/stream",
+    response_class=EventSourceResponse,
+    responses=_SSE_RESPONSES,
+)
 async def stream_answer(
     query: str = Query(..., min_length=1, max_length=MAX_QUERY_CHARS),
     role: Persona | None = None,

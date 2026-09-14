@@ -30,6 +30,12 @@ Authorization: Bearer <token>
 | GET | `/api/user/profile` | 登录 | 获取个人资料 |
 | PUT | `/api/user/profile` | 登录 | 修改昵称/密码 |
 | POST | `/api/user/avatar` | 登录 | 上传头像（jpg/png/webp，≤2MB，魔术字节校验） |
+| GET | `/api/user/avatar` | 登录 | **读取当前用户头像**，返回图片二进制（未设置 → 404） |
+
+> 头像读取接口需要 `Authorization` 头，因此**不能**直接写进 `<img src>`：浏览器不会
+> 为图片请求带上 Bearer 令牌，而把 token 放进 URL 会落进访问日志。前端经
+> `frontend/src/hooks/useAvatarUrl.ts` 带鉴权拉取 Blob 后以 objectURL 渲染。
+> 重新上传会生成新的 `avatar_key`，旧对象由服务端清理。
 
 ### 会话
 

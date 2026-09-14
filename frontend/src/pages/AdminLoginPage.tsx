@@ -41,6 +41,7 @@ export const AdminLoginPage: React.FC = () => {
         username: user.username,
         role: user.role,
         nickname: user.nickname,
+        avatar_key: user.avatar_key,
       });
       message.success('管理员登录成功');
       navigate('/admin', { replace: true });

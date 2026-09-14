@@ -8,6 +8,7 @@ import {
 import { useNavigate, useLocation } from 'react-router-dom';
 import { isAdmin as isCurrentUserAdmin, getCurrentUser } from '../auth/user';
 import { logout } from '../api/auth';
+import { useAvatarUrl } from '../hooks/useAvatarUrl';
 import { ProfileModal } from './ProfileModal';
 
 const { Sider, Content, Header } = AntLayout;
@@ -17,7 +18,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const user = getCurrentUser();
+  // 用 state 承载而非每次渲染直读 localStorage：ProfileModal 更新资料后
+  // 可通过 onUpdated 触发重读，顶栏昵称/头像才会即时刷新（P1-5）
+  const [user, setUser] = useState(() => getCurrentUser());
+  const avatarUrl = useAvatarUrl(user?.avatar_key);
 
   const menuItems = useMemo(() => {
     const base = [
@@ -114,7 +118,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           {user ? (
             <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
               <Space style={{ cursor: 'pointer' }}>
-                <Avatar size="small" icon={<UserOutlined />} />
+                <Avatar size="small" src={avatarUrl ?? undefined} icon={<UserOutlined />} />
                 <span>{user.username}</span>
                 {isCurrentUserAdmin() && (
                   <span style={{ color: 'var(--primary)', fontSize: 12 }}>· admin</span>
@@ -137,7 +141,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         {sidebar}
       </Drawer>
 
-      <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
+      <ProfileModal
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        onUpdated={() => setUser(getCurrentUser())}
+      />
     </AntLayout>
   );
 };

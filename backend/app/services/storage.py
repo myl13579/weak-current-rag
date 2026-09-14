@@ -259,6 +259,24 @@ class LocalStorage:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file_path, target)
 
+    def get_bytes(self, key: str) -> bytes:
+        """读取对象内容。对象不存在时抛 FileNotFoundError。"""
+        target = self._resolve(key)
+        if not target.is_file():
+            raise FileNotFoundError(f"对象不存在: {key}")
+        return target.read_bytes()
+
+    def delete_file(self, key: str) -> bool:
+        """删除对象，返回是否确实删除了内容（供头像替换时清理旧文件）。"""
+        try:
+            target = self._resolve(key)
+        except ValueError:
+            return False
+        if target.is_file():
+            target.unlink()
+            return True
+        return False
+
     def get_presigned_url(self, key: str, expires: int = 3600) -> str:
         """本地模式无签名概念，返回可直接读取的本地路径。"""
         return str(self._resolve(key))
@@ -294,6 +312,30 @@ class MinioStorage:
     def upload_file(self, key: str, file_path: str) -> None:
         self._ensure_bucket()
         self._get_client().upload_file(file_path, settings.minio_bucket, key)
+
+    def get_bytes(self, key: str) -> bytes:
+        """读取对象内容。对象不存在时抛 FileNotFoundError。"""
+        self._ensure_bucket()
+        from botocore.exceptions import ClientError
+
+        try:
+            body = self._get_client().get_object(
+                Bucket=settings.minio_bucket, Key=key
+            )["Body"]
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                raise FileNotFoundError(f"对象不存在: {key}") from exc
+            raise
+        return body.read()
+
+    def delete_file(self, key: str) -> bool:
+        """删除对象，返回是否确实删除了内容。"""
+        self._ensure_bucket()
+        try:
+            self._get_client().delete_object(Bucket=settings.minio_bucket, Key=key)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def get_presigned_url(self, key: str, expires: int = 3600) -> str:
         self._ensure_bucket()
