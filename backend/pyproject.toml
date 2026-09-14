@@ -24,11 +24,15 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "langchain>=0.3.0",
     "langchain-core>=0.3.0",
+    # EnsembleRetriever / ContextualCompressionRetriever 位于独立分发的
+    # langchain-classic（langchain 1.x 起从主包拆出）。此前未声明，靠传递依赖
+    # 恰好可用：一旦依赖解析结果变化即 ImportError，且发生在检索路径导入期，
+    # 影响面是全站问答（代码审查 P3-12）。
+    "langchain-classic>=1.0.0",
     "langgraph>=0.2.0",
     "langgraph-checkpoint-sqlite>=2.0.0",
     "langchain-openai>=0.2.0",
     "langchain-anthropic>=0.2.0",
-    "langchain-postgres>=0.0.10",
     "langchain-community>=0.3.0",
     "langsmith>=0.1.0",
 ]

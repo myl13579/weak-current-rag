@@ -21,12 +21,15 @@
 |------|------------|----------------|------|
 | id | TEXT (PK) | VARCHAR(64) (PK) | 切片 ID（`chunk_<uuid>_<i>`） |
 | content | TEXT | TEXT | 切片文本内容 |
-| metadata | TEXT | JSONB | `{source, filename, strategy, uploaded_by, ...}` |
+| metadata | TEXT | JSONB | `{doc_key, source, filename, strategy, uploaded_by, ...}` |
 | doc_type | TEXT | VARCHAR(16) | text / image / table / mixed |
 | embedding | TEXT | vector(512) | 向量（SQLite 存 JSON 文本，PG 存 pgvector） |
 | created_at | TIMESTAMP | TIMESTAMP | 创建时间 |
 
 索引：`idx_documents_type`；PG 另有 `idx_documents_embedding`（ivfflat, vector_cosine_ops, lists=100）。
+
+> `metadata.doc_key` 是**一次上传**的文档身份（uuid），用于溯源与替换判定；
+> 替换边界为 `(uploaded_by, filename)` —— 不同上传者的同名文档互不覆盖。
 
 ### 2.2 `chat_sessions` — 会话
 

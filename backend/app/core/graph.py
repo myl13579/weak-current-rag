@@ -158,19 +158,43 @@ def _initial_state(query: str, user_role: str | None) -> dict:
     }
 
 
-def _config(session_id: str | None, user_id: str | None = None) -> dict:
-    """按 session_id 构造 checkpointer config（thread_id 隔离会话）。
+def _thread_id(session_id: str | None, user_id: str | None = None) -> str:
+    """会话对应的 checkpointer thread_id。
 
-    thread_id 带用户前缀（`<user_id>:<session_id>`）—— session_id 由客户端生成，
+    带用户前缀（`<user_id>:<session_id>`）—— session_id 由客户端生成，
     若不绑用户，任一登录用户传入他人 session_id 即可读取/污染他人的对话记忆。
     未传 user_id 时退回裸 session_id；未传 session_id 时退回一次性 id
     （带 checkpointer 的图在调用时必须提供 thread_id，否则 LangGraph 直接报错）。
+
+    单独成函数：`delete_thread` 必须与检索用同一规则，否则会静默删错对象。
     """
     if session_id and user_id:
-        thread_id = f"{user_id}:{session_id}"
-    else:
-        thread_id = session_id or f"ephemeral-{uuid.uuid4().hex}"
-    return {"configurable": {"thread_id": thread_id}}
+        return f"{user_id}:{session_id}"
+    return session_id or f"ephemeral-{uuid.uuid4().hex}"
+
+
+def _config(session_id: str | None, user_id: str | None = None) -> dict:
+    """按 session_id 构造 checkpointer config（thread_id 隔离会话）。"""
+    return {"configurable": {"thread_id": _thread_id(session_id, user_id)}}
+
+
+async def delete_thread(session_id: str, user_id: str) -> bool:
+    """删除某会话的对话记忆。
+
+    只删 `chat_sessions` 行而不清 checkpoints，会让「已删除的对话」原文永久
+    留在 checkpoints.db 里：既持续占用空间，也与用户对「删除」的预期不符
+    （代码审查 P2-6）。checkpointer 不可用时返回 False（本就没有记忆）。
+    """
+    if _checkpointer is None:
+        return False
+
+    thread_id = _thread_id(session_id, user_id)
+    try:
+        await _checkpointer.adelete_thread(thread_id)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("清理对话记忆失败 thread_id=%s", thread_id, exc_info=True)
+        return False
 
 
 async def answer(

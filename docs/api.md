@@ -161,11 +161,14 @@ file=规范.pdf & strategy=paragraph & chunk_size=1024 & chunk_overlap=128
   "chunks": 42,
   "replaced_chunks": 40,
   "filename": "规范.pdf",
-  "strategy": "paragraph"
+  "strategy": "paragraph",
+  "files_cleaned": 1
 }
 ```
 
-> `replaced_chunks` 为本次上传前按同名文件清理掉的旧分块数（重复上传不会成倍堆积）。
+> `replaced_chunks` / `files_cleaned` 描述本次上传替换掉的旧版本：**替换范围是
+> 「同一上传者 + 同名文件」**，不同用户上传同名文档互不影响（原实现按文件名
+> 全局删除会互相顶掉）。`files_cleaned` 为随之清理的旧物理文件数量。
 > 注意 `chunk_size` / `chunk_overlap` 的单位是**字符**，界面上标注为 "Token" 属历史遗留
 > 措辞（见代码审查 P1-3，尚未统一）。
 

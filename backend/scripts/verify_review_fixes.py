@@ -581,6 +581,263 @@ def test_p2_10_rerank_disabled_is_visible() -> None:
     check(True, "告警出口可重复调用（lru_cache 生效，不刷屏）")
 
 
+def _count_documents(filename: str) -> int:
+    import sqlite3
+
+    con = sqlite3.connect(settings.sqlite_path)
+    try:
+        row = con.execute(
+            "SELECT COUNT(*) FROM documents "
+            "WHERE json_extract(metadata, '$.filename') = ?",
+            (filename,),
+        ).fetchone()
+        return int(row[0])
+    finally:
+        con.close()
+
+
+def _doc_keys(filename: str) -> set[str]:
+    import sqlite3
+
+    con = sqlite3.connect(settings.sqlite_path)
+    try:
+        rows = con.execute(
+            "SELECT DISTINCT json_extract(metadata, '$.doc_key') FROM documents "
+            "WHERE json_extract(metadata, '$.filename') = ?",
+            (filename,),
+        ).fetchall()
+        return {r[0] for r in rows if r[0]}
+    finally:
+        con.close()
+
+
+def _checkpoint_threads() -> set[str]:
+    import sqlite3
+
+    path = Path(settings.checkpoint_db_path)
+    if not path.exists():
+        return set()
+    con = sqlite3.connect(path)
+    try:
+        rows = con.execute("SELECT DISTINCT thread_id FROM checkpoints").fetchall()
+        return {r[0] for r in rows}
+    finally:
+        con.close()
+
+
+def test_p2_5_document_identity(client: TestClient) -> None:
+    print("\n--- P2-5 文档身份与替换边界 ---")
+
+    from app.api import knowledge as knowledge_api
+
+    # 避免加载 fastembed 模型：本用例验证的是身份/替换逻辑，不是向量质量
+    async def _fake_embed(texts: list[str]) -> list[list[float]]:
+        return [[0.0] * 512 for _ in texts]
+
+    original_embed = knowledge_api.embedding_service.embed_texts
+    knowledge_api.embedding_service.embed_texts = _fake_embed
+
+    try:
+        from app.middleware.auth import create_access_token
+
+        admins: dict[str, dict] = {}
+        for name in ("admin_doc1", "admin_doc2"):
+            u = user_service.create_user(name, "Str0ng-Pass", role="admin")
+            admins[name] = _headers(
+                create_access_token({"sub": u["id"], "role": "admin"})
+            )
+
+        filename = "同名规范.md"
+        body = (
+            "# 综合布线系统\n\n" + "水平子系统线缆长度不应超过 90 米。\n" * 20
+        ).encode("utf-8")
+
+        def upload(headers: dict) -> dict:
+            r = client.post(
+                "/api/knowledge/upload",
+                files={"file": (filename, body, "text/markdown")},
+                data={"strategy": "paragraph"},
+                headers=headers,
+            )
+            assert r.status_code == 200, f"上传失败 {r.status_code} {r.text}"
+            return r.json()
+
+        a1 = upload(admins["admin_doc1"])
+        check(a1["chunks"] > 0, f"第一次上传产生 {a1['chunks']} 个分块")
+        check(a1["files_cleaned"] == 0, "首次上传无需清理旧文件")
+
+        a2 = upload(admins["admin_doc2"])
+        check(
+            _count_documents(filename) == a1["chunks"] + a2["chunks"],
+            "不同上传者的同名文档共存（原实现按文件名全局删除会互相顶掉）",
+        )
+        check(len(_doc_keys(filename)) == 2, "两份文档各有独立 doc_key")
+
+        a3 = upload(admins["admin_doc1"])
+        check(
+            a3["replaced_chunks"] == a1["chunks"],
+            f"替换范围仅限自己名下旧文档（实际替换 {a3['replaced_chunks']} 块 / 期望 {a1['chunks']}）",
+        )
+        check(
+            _count_documents(filename) == a2["chunks"] + a3["chunks"],
+            "替换后另一上传者的文档分块数未变",
+        )
+        check(
+            a3["files_cleaned"] >= 1,
+            f"被替换版本的物理文件已清理（清理 {a3['files_cleaned']} 个）",
+        )
+        check(
+            len(_doc_keys(filename)) == 2,
+            "替换后仍是两份独立文档（各一个 doc_key）",
+        )
+
+        # 收尾：管理员按文件名删除会移除全部同名文档，连同物理文件
+        r = client.delete(
+            f"/api/knowledge/delete?filename={filename}",
+            headers=admins["admin_doc1"],
+        )
+        check(r.status_code == 200, f"按文件名删除 → 200（实际 {r.status_code}）")
+        check(r.json()["files_cleaned"] >= 1, "删除时清理剩余物理文件")
+        check(_count_documents(filename) == 0, "同名文档分块已全部删除")
+    finally:
+        knowledge_api.embedding_service.embed_texts = original_embed
+
+
+def test_p2_6_session_delete_clears_memory(client: TestClient) -> None:
+    print("\n--- P2-6 删除会话需同步清理对话记忆 ---")
+
+    user = _register(client, "henry_mem")
+    token = user["token"]
+    auth = _headers(token)
+    sid = "sess_mem_1"
+    thread_id = f"{user['user']['id']}:{sid}"
+
+    # 先保存会话，否则删除接口会 404
+    client.post(
+        "/api/sessions",
+        json={"id": sid, "title": "记忆测试", "messages": []},
+        headers=auth,
+    )
+
+    # 跑一轮问答写入 checkpointer
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"type": "auth", "token": token})
+        ws.receive_json()
+        ws.send_json({"type": "message", "query": "综合布线包含哪些子系统？", "session_id": sid})
+        for _ in range(200):
+            if ws.receive_json().get("type") == "done":
+                break
+
+    check(thread_id in _checkpoint_threads(), f"问答后存在 thread {thread_id}")
+
+    r = client.delete(f"/api/sessions/{sid}", headers=auth)
+    check(r.status_code == 200, f"删除会话 → 200（实际 {r.status_code}）")
+    check(
+        thread_id not in _checkpoint_threads(),
+        "删除会话后对话记忆已清理（原实现只删 chat_sessions，原文永久留存）",
+    )
+
+
+def test_p2_12_sqlite_migration(client: TestClient) -> None:
+    print("\n--- P2-12 SQLite 迁移与建表失败可见性 ---")
+
+    import sqlite3
+
+    from app.services import storage as storage_mod
+    from app.services.storage import _is_ignorable_migration_error
+
+    con = sqlite3.connect(settings.sqlite_path)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(chat_sessions)")}
+    finally:
+        con.close()
+    check(
+        {"id", "user_id", "session_type", "title", "messages"} <= cols,
+        f"chat_sessions 列齐备（实际 {sorted(cols)}）",
+    )
+
+    check(
+        _is_ignorable_migration_error(Exception("duplicate column name: user_id")),
+        "「列已存在」识别为可忽略（SQLite 无 ADD COLUMN IF NOT EXISTS）",
+    )
+    check(
+        not _is_ignorable_migration_error(Exception("no such table: chat_sessions")),
+        "其它迁移失败不再被吞掉（原实现一律记 warning，问题难定位）",
+    )
+
+    # 非「列已存在」的建表失败必须显式抛出，而不是静默继续
+    original = storage_mod._SQLITE_STATEMENTS
+    storage_mod._SQLITE_STATEMENTS = list(original) + [
+        "ALTER TABLE no_such_table ADD COLUMN x TEXT"
+    ]
+    try:
+        raised = False
+        try:
+            storage_mod.db.ensure_tables()
+        except RuntimeError as exc:
+            raised = "no_such_table" in str(exc)
+        check(raised, "无效迁移语句 → RuntimeError 且指明失败语句（可定位）")
+    finally:
+        storage_mod._SQLITE_STATEMENTS = original
+
+    # 恢复后再跑一次必须幂等通过（「列已存在」不影响）
+    storage_mod.db.ensure_tables()
+    check(True, "重复执行 ensure_tables 幂等且不抛错")
+
+
+# ======================================================================
+# P3-12 依赖声明与代码 import 一致
+# ======================================================================
+
+
+def test_p3_12_dependency_declaration() -> None:
+    print("\n--- P3-12 依赖声明与 import 一致 ---")
+
+    pyproject = (
+        Path(__file__).resolve().parents[1] / "pyproject.toml"
+    ).read_text(encoding="utf-8")
+
+    check(
+        "langchain-classic" in pyproject,
+        "pyproject 显式声明 langchain-classic（检索路径直接 import，原靠传递依赖）",
+    )
+    check(
+        "langchain-postgres" not in pyproject,
+        "移除未使用依赖 langchain-postgres（tool_retriever 注释明确不使用）",
+    )
+
+    import importlib.util
+
+    check(
+        importlib.util.find_spec("langchain_classic") is not None,
+        "langchain_classic 在当前环境可导入（检索链路不会 ImportError）",
+    )
+
+
+# ======================================================================
+# P3-9 前端产物不落后于源码
+# ======================================================================
+
+
+def test_p3_9_frontend_dist_freshness() -> None:
+    print("\n--- P3-9 前端构建产物新鲜度 ---")
+
+    root = Path(__file__).resolve().parents[2] / "frontend"
+    dist_index = root / "dist" / "index.html"
+    if not dist_index.exists():
+        check(True, "dist 不存在（不参与交付，跳过新鲜度校验）")
+        return
+
+    newest_src = max(
+        (p for p in (root / "src").rglob("*") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+    )
+    check(
+        newest_src.stat().st_mtime <= dist_index.stat().st_mtime,
+        f"dist 不落后于 src（最新源码 {newest_src.name} 应早于构建产物）",
+    )
+
+
 # ======================================================================
 # 相邻功能回归：认证 / 资料 / 权限
 # ======================================================================
@@ -656,6 +913,11 @@ def main() -> int:
         test_p2_2_other_contracts(client)
         test_p0_4_avatar_roundtrip(client)
         test_p2_10_rerank_disabled_is_visible()
+        test_p2_5_document_identity(client)
+        test_p2_6_session_delete_clears_memory(client)
+        test_p2_12_sqlite_migration(client)
+        test_p3_12_dependency_declaration()
+        test_p3_9_frontend_dist_freshness()
         test_regression_auth_and_profile(client)
         test_regression_admin_guard(client)
 

@@ -6,6 +6,7 @@
 
 注意：建表语句按方言分成两份显式清单，避免用字符串替换拼接 DDL（易错且难读）。
 """
+import logging
 import shutil
 from pathlib import Path
 
@@ -13,6 +14,17 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.config.settings import settings
+
+logger = logging.getLogger(__name__)
+
+# 幂等迁移中可忽略的失败：SQLite 不支持 `ADD COLUMN IF NOT EXISTS`，
+# 列已存在属预期路径
+_IGNORABLE_MIGRATION_ERRORS = ("duplicate column name", "already exists")
+
+
+def _is_ignorable_migration_error(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in _IGNORABLE_MIGRATION_ERRORS)
 
 _SQLITE_STATEMENTS = [
     """
@@ -38,6 +50,10 @@ _SQLITE_STATEMENTS = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_chat_sessions_user "
     "ON chat_sessions (user_id, updated_at)",
+    # 增量迁移：SQLite 无 ADD COLUMN IF NOT EXISTS，重复执行会报「列已存在」
+    # （由 ensure_tables 识别为可忽略）。user_id 曾漏在此清单里，导致升级旧库后
+    # 会话功能静默不可用 —— 与 PG 侧保持对称（代码审查 P2-12）。
+    "ALTER TABLE chat_sessions ADD COLUMN user_id TEXT",
     # 增量迁移：会话按角色分类（admin / user），用于分离普通用户与管理员的对话
     # 记录。SQLite / 老库会因重复列名失败，所以外层用 try/except 吞掉
     "ALTER TABLE chat_sessions ADD COLUMN session_type TEXT NOT NULL DEFAULT 'user'",
@@ -220,21 +236,33 @@ class DatabaseManager:
     def ensure_tables(self) -> None:
         """幂等建表 + 增量迁移。
 
-        逐条执行；某条失败（如 ADD COLUMN 列已存在）仅记警告并继续，
-        否则一条失败会回滚后续所有迁移，破坏升级路径。
+        「列已存在」是幂等迁移的预期路径，降为 debug；其余失败说明迁移没生效
+        （例如漏写 ADD COLUMN、DDL 语法错），必须显式暴露——原实现把它们统一
+        吞成 warning，会让「升级旧库后某功能静默不可用」极难定位（P2-12）。
         """
-        import logging
-        log = logging.getLogger(__name__)
         statements = (
             _POSTGRES_STATEMENTS if self.dialect == "postgres" else _SQLITE_STATEMENTS
         )
+        failures: list[str] = []
         with self.get_session() as session:
             for statement in statements:
                 try:
                     session.execute(text(statement))
                 except Exception as exc:  # noqa: BLE001
-                    log.warning("建表/迁移语句失败（可忽略，可能已存在）：%s", exc)
+                    label = " ".join(statement.split())[:100]
+                    if _is_ignorable_migration_error(exc):
+                        logger.debug("迁移语句已应用过，跳过：%s", label)
+                        continue
+                    logger.error("建表/迁移语句失败：%s", label, exc_info=True)
+                    failures.append(label)
             session.commit()
+
+        if failures:
+            raise RuntimeError(
+                "数据库初始化失败，以下语句未生效："
+                + "；".join(failures)
+                + "（本地开发可删除 ./data/rag.db 后重启）"
+            )
 
 
 class LocalStorage:

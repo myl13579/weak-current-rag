@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.api.auth import client_ip
 from app.config.settings import settings
+from app.core.graph import delete_thread
 from app.middleware.auth import verify_token
 from app.models.responses import (
     SessionDeletedResponse,
@@ -83,7 +84,14 @@ async def delete_session(
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
 
+    # 会话记录删除后，同步清理其对话记忆（checkpointer thread），
+    # 否则已删除的对话原文会永久留在 checkpoints.db 中（P2-6）
+    memory_cleared = await delete_thread(session_id, user_id)
+
     behavior_service.log(
-        user_id, "delete_session", {"session_id": session_id}, client_ip(request)
+        user_id,
+        "delete_session",
+        {"session_id": session_id, "memory_cleared": memory_cleared},
+        client_ip(request),
     )
     return {"status": "deleted", "id": session_id}

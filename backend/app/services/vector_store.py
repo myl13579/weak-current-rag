@@ -89,23 +89,40 @@ class VectorStore:
         finally:
             session.close()
 
-    def delete_by_filename(self, filename: str) -> int:
-        """按展示文件名删除该文档的全部分块，返回删除行数。
+    def replace_document(
+        self, filename: str, uploaded_by: str
+    ) -> tuple[int, list[str]]:
+        """删除指定上传者名下的同名旧文档，返回 (删除行数, 旧物理文件路径列表)。
 
-        L10：分块 id 由随机 uuid 生成，`ON CONFLICT (id) DO NOTHING` 永不冲突，
-        因此重复上传同一文件会成倍堆积。上传流程先调用本方法清旧再写新。
+        分块 id 由随机 uuid 生成，`ON CONFLICT (id) DO NOTHING` 永不冲突，
+        因此重复上传同一文件会成倍堆积，上传流程必须先清旧再写新（L10）。
+
+        替换边界是 `(uploaded_by, filename)` 而非仅 `filename`：原实现按文件名
+        全局删除，两个用户上传同名文件会互相顶掉（代码审查 P2-5）。
+
+        返回旧的 `source` 路径是为了让调用方顺带清理物理文件，否则 uploads
+        目录只增不减。
         """
         filename_expr = json_field("metadata", "filename")
+        uploader_expr = json_field("metadata", "uploaded_by")
+        source_expr = json_field("metadata", "source")
+        where = f"{filename_expr} = :filename AND {uploader_expr} = :uploader"
+        params = {"filename": filename, "uploader": uploaded_by}
+
         session = db.get_session()
         try:
-            result = session.execute(
-                text(f"DELETE FROM documents WHERE {filename_expr} = :filename"),
-                {"filename": filename},
-            )
+            rows = session.execute(
+                text(f"SELECT DISTINCT {source_expr} AS source FROM documents WHERE {where}"),
+                params,
+            ).fetchall()
+            result = session.execute(text(f"DELETE FROM documents WHERE {where}"), params)
             session.commit()
-            return result.rowcount or 0
+            deleted = result.rowcount or 0
         finally:
             session.close()
+
+        stale = [r._mapping["source"] for r in rows if r._mapping["source"]]
+        return deleted, stale
 
     def search(
         self, query_vector: list[float], top_k: int = 5, min_score: float = 0.0

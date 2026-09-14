@@ -124,6 +124,8 @@ class KnowledgeUploadResponse(BaseModel):
     replaced_chunks: int
     filename: str
     strategy: str
+    # 被替换掉的旧版本物理文件清理数量（0 表示本次无旧文件或无需清理）
+    files_cleaned: int = 0
 
 
 class KnowledgeDocumentItem(BaseModel):

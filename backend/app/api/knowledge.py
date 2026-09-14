@@ -50,6 +50,29 @@ def _sanitize_filename(filename: str | None) -> tuple[str, str]:
     return f"{uuid.uuid4().hex}{ext}", display
 
 
+def _cleanup_upload_files(paths: list[str]) -> int:
+    """删除 uploads 目录内的物理文件，返回删除数量。
+
+    H2 纵深防御：只允许删除 uploads 目录内的文件，拒绝越界路径；
+    越界路径记录后跳过，不做盲目删除。
+    """
+    cleaned = 0
+    uploads_root = _UPLOAD_DIR.resolve()
+    for path in paths:
+        if not path:
+            continue
+        try:
+            resolved = Path(path).resolve()
+        except (OSError, ValueError):
+            continue
+        if resolved != uploads_root and uploads_root not in resolved.parents:
+            continue
+        if resolved.exists() and resolved.is_file():
+            resolved.unlink()
+            cleaned += 1
+    return cleaned
+
+
 @router.post("/upload", response_model=KnowledgeUploadResponse)
 async def upload_document(
     file: UploadFile = File(...),
@@ -87,12 +110,15 @@ async def upload_document(
 
     # M4 修复：记录上传者（管理员审核闸门 + 溯源），来源标记便于投毒追溯
     uploaded_by = str(_user.get("sub") or "")
+    # 本次上传的文档身份：替换与溯源都以它为准，而不是随机分块 id
+    doc_key = uuid.uuid4().hex
     tuples = [
         (
             chunk.id,
             chunk.content,
             {
                 **chunk.metadata,
+                "doc_key": doc_key,
                 "filename": display_name,
                 "strategy": strategy,
                 "uploaded_by": uploaded_by,
@@ -101,9 +127,12 @@ async def upload_document(
         )
         for chunk in chunks
     ]
-    # L10 修复：分块 id 随机生成导致重复上传会成倍堆积，故先按展示文件名清旧再写新
-    replaced = vector_store.delete_by_filename(display_name)
+    # L10：分块 id 随机生成导致重复上传成倍堆积，先清旧再写新；
+    # P2-5：替换范围限定为「同一上传者 + 同名」，避免顶掉他人的同名文档
+    replaced, stale_sources = vector_store.replace_document(display_name, uploaded_by)
     vector_store.upsert_chunks(tuples, embeddings)
+    # 旧版本的物理文件随之清理，否则 uploads 目录只增不减
+    files_cleaned = _cleanup_upload_files(stale_sources)
 
     return {
         "status": "success",
@@ -111,6 +140,7 @@ async def upload_document(
         "replaced_chunks": replaced,
         "filename": display_name,
         "strategy": strategy,
+        "files_cleaned": files_cleaned,
     }
 
 
@@ -149,7 +179,11 @@ async def list_documents(_user: dict = Depends(verify_token)):
 async def delete_document(
     filename: str, _user: dict = Depends(require_role("admin"))
 ):
-    """删除文档、向量及已上传的物理文件（需 admin 权限）。"""
+    """删除文档、向量及已上传的物理文件（需 admin 权限）。
+
+    管理员视角按文件名删除（知识库列表也按文件名聚合），与上传时的
+    「同上传者替换」语义不同：这里是显式的管理动作，不区分上传者。
+    """
     filename_expr = json_field("metadata", "filename")
     source_expr = json_field("metadata", "source")
 
@@ -171,22 +205,7 @@ async def delete_document(
     finally:
         session.close()
 
-    files_cleaned = 0
-    uploads_root = _UPLOAD_DIR.resolve()
-    for row in rows:
-        path = row._mapping["source"]
-        if not path:
-            continue
-        # H2 纵深防御：仅允许删除 uploads 目录内的物理文件，拒绝越界路径
-        try:
-            resolved = Path(path).resolve()
-        except (OSError, ValueError):
-            continue
-        if resolved != uploads_root and uploads_root not in resolved.parents:
-            # 记录而非静默跳过：异常的 source 不应被盲目删除
-            continue
-        if resolved.exists() and resolved.is_file():
-            resolved.unlink()
-            files_cleaned += 1
-
+    files_cleaned = _cleanup_upload_files(
+        [r._mapping["source"] for r in rows if r._mapping["source"]]
+    )
     return {"status": "deleted", "filename": filename, "files_cleaned": files_cleaned}
