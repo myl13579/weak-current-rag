@@ -327,7 +327,77 @@ async function testP2_9_warn_frame(): Promise<void> {
   socket.close();
 }
 
-/** 缺陷 1：403 需与 401 区分，且角色必须以服务端为准覆盖可被篡改的本地缓存 */
+/** 缺陷 #1：昵称是显示名，改后必须在界面展示；缺陷 #2：登录后进 /admin 不误踢 */
+async function test_defect_display_and_admin_route(): Promise<void> {
+  console.log('\n--- 缺陷 #1 显示名 / 缺陷 #2 管理台路由 ---');
+
+  const user = await import('../src/auth/user');
+  const { resolveAdminGate } = await import('../src/auth/gate');
+
+  // —— #1 显示名：昵称优先，回退用户名 ——
+  check(
+    user.displayName({ username: 'mei', nickname: 'may' }) === 'may',
+    '改昵称后显示名为 may（顶栏/菜单用 displayName，原直接渲染 username 故看似未生效）',
+  );
+  check(user.displayName({ username: 'mei', nickname: null }) === 'mei', '未设昵称回退用户名');
+  check(user.displayName({ username: 'mei', nickname: '  ' }) === 'mei', '空串昵称回退用户名');
+  check(user.displayName(null) === '', '无用户返回空串');
+
+  // —— #2 /admin 门卫状态机（纯函数，可直接驱动登录时序）——
+  // 未登录 → 回登录页
+  check(
+    resolveAdminGate({ authed: false, needsAdmin: true, roleChecked: true, role: null }) ===
+      'redirect-home',
+    '未登录访问 /admin → 回登录页',
+  );
+  // 登录完成、服务端角色确认尚未返回：必须保持空白而非重定向 ——
+  // 这就是「点击管理控制台跳回智能问答」的回归点
+  check(
+    resolveAdminGate({ authed: true, needsAdmin: true, roleChecked: false, role: null }) ===
+      'blank',
+    '刚登录、角色未确认时访问 /admin → 空白等待（修复前会被误重定向）',
+  );
+  check(
+    resolveAdminGate({ authed: true, needsAdmin: true, roleChecked: true, role: 'admin' }) ===
+      'render',
+    '确认角色为 admin → 渲染管理台',
+  );
+  check(
+    resolveAdminGate({ authed: true, needsAdmin: true, roleChecked: true, role: 'user' }) ===
+      'redirect-home',
+    '确认角色非 admin → 回首页（防篡改本地缓存）',
+  );
+  check(
+    resolveAdminGate({ authed: true, needsAdmin: false, roleChecked: false, role: null }) ===
+      'render',
+    '普通页面不等角色确认（不引入首屏白屏）',
+  );
+
+  // —— #2 数据层时序：登录后 AuthGate 依赖的链能走到 render ——
+  const authApi = await import('../src/api/auth');
+  const token = await import('../src/auth/token');
+  installStorageShim();
+  check(token.isAuthenticated() === false, '前置：初始未登录');
+  // 模拟登录：写入 token 与用户，再由 refreshCurrentUser 用服务端角色确认
+  token.setToken('t');
+  installFetchShim(() =>
+    jsonResponse({ id: 'a1', username: 'admin', role: 'admin', nickname: null, avatar_key: null }),
+  );
+  const latest = await authApi.refreshCurrentUser();
+  check(latest?.role === 'admin', '登录后 refreshCurrentUser 取回 admin 角色');
+  check(user.isAdmin() === true, '登录后 isAdmin() 为真');
+  check(
+    resolveAdminGate({
+      authed: token.isAuthenticated(),
+      needsAdmin: true,
+      roleChecked: true,
+      role: latest?.role,
+    }) === 'render',
+    '登录时序最终放行 /admin（回归点已消除）',
+  );
+}
+
+/** 403 需与 401 区分，且角色必须以服务端为准覆盖可被篡改的本地缓存 */
 async function test_defect1_role_authority(): Promise<void> {
   console.log('\n--- 缺陷 1：角色以服务端为权威 + 403 区分 ---');
 
@@ -631,6 +701,7 @@ async function main(): Promise<void> {
   await testP1_6_ws_4401();
   await testP2_9_warn_frame();
   await test_defect1_role_authority();
+  await test_defect_display_and_admin_route();
   await testP0_4_avatar_client();
   await testP1_4_logout_clears_session();
   await testRegressionAuthApi();

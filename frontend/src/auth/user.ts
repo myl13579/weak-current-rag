@@ -36,3 +36,17 @@ export function clearCurrentUser(): void {
 export function isAdmin(): boolean {
   return getCurrentUser()?.role === 'admin';
 }
+
+/**
+ * 界面显示名：优先昵称，未设置昵称时回退登录用户名。
+ *
+ * 登录用户名（username）是登录标识，产品上不可修改；昵称才是对外的显示名。
+ * 顶栏等位置必须用本函数而非直接渲染 username——否则改昵称后界面毫无变化，
+ * 用户会以为「修改成功但没生效」（缺陷报告 #1 的根因）。
+ */
+export function displayName(
+  user: { nickname?: string | null; username: string } | null | undefined,
+): string {
+  if (!user) return '';
+  return user.nickname?.trim() ? user.nickname.trim() : user.username;
+}

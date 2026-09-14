@@ -12,6 +12,7 @@ import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminPage } from './pages/AdminPage';
 import { isAuthenticated } from './auth/token';
 import { getCurrentUser, CurrentUser } from './auth/user';
+import { resolveAdminGate } from './auth/gate';
 import { refreshCurrentUser } from './api/auth';
 
 // 全局样式
@@ -22,38 +23,55 @@ import './styles/layout.css';
 /**
  * 路由门卫：
  * - /login、/admin/login 直接渲染（无需登录）
- * - /admin（后台）仅 admin 角色可访问
+ * - /admin（后台）仅 admin 角色可访问，进入前等服务端确认
  * - 其余路径需登录
  *
- * 角色判定以**服务端**为权威：本地缓存可被任意编辑，若只看缓存，篡改后
- * /admin 会渲染出来（接口仍 403，但用户看到了不该看到的界面）。因此进入
- * /admin 前先等服务端确认角色，未确认时不渲染（代码审查「缺陷 1」）。
+ * 角色判定以**服务端**为权威（本地缓存可被篡改）。确认时机是**登录态翻转**：
+ * 登录/登出都不刷新页面，若只在挂载时确认一次，会话内登录的管理员会拿着
+ * 「未登录时」的旧状态（user=null 且已确认）被重定向回首页——正是
+ * 「点击管理控制台跳回智能问答」的根因。判定逻辑见 auth/gate.ts（纯函数）。
  */
 const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
+  const authed = isAuthenticated();
   const [user, setUser] = useState<CurrentUser | null>(() => getCurrentUser());
   const [roleChecked, setRoleChecked] = useState(false);
 
   useEffect(() => {
-    if (!isAuthenticated()) {
+    if (!authed) {
+      setUser(null);
       setRoleChecked(true);
       return;
     }
+    // 登录态从无到有（登录完成）时必须重新确认：roleChecked 置回 false，
+    // /admin 在确认返回前保持空白而非重定向
+    let cancelled = false;
+    setRoleChecked(false);
     void refreshCurrentUser().then(latest => {
+      if (cancelled) return;
       setUser(latest ?? getCurrentUser());
       setRoleChecked(true);
     });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [authed]);
 
   if (location.pathname === '/login') return <LoginPage />;
   if (location.pathname === '/admin/login') return <AdminLoginPage />;
-  if (!isAuthenticated()) return <Navigate to="/login" replace />;
 
-  const needsAdmin = location.pathname.startsWith('/admin');
-  // 仅 /admin 需要等待服务端确认，普通页面不引入首屏白屏
-  if (needsAdmin && !roleChecked) return null;
-  if (needsAdmin && user?.role !== 'admin') return <Navigate to="/" replace />;
+  const decision = resolveAdminGate({
+    authed,
+    needsAdmin: location.pathname.startsWith('/admin'),
+    roleChecked,
+    role: user?.role,
+  });
 
+  if (decision === 'redirect-home') {
+    // 未登录去登录页；已登录但非 admin（服务端确认过）回首页
+    return authed ? <Navigate to="/" replace /> : <Navigate to="/login" replace />;
+  }
+  if (decision === 'blank') return null; // 仅 /admin 等待确认时短暂空白
   return <>{children}</>;
 };
 

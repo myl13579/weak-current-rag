@@ -146,9 +146,16 @@ export const ProfileModal: React.FC<Props> = ({ open, onClose, onUpdated }) => {
                   onFinish={handleNickname}
                   requiredMark={false}
                 >
+                  <Form.Item label="登录用户名">
+                    <Input value={getCurrentUser()?.username ?? ''} disabled />
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      登录用户名是登录标识，不可修改；下方昵称才是界面显示名。
+                    </Text>
+                  </Form.Item>
                   <Form.Item
                     name="nickname"
                     label="昵称"
+                    extra="昵称会显示在页面右上角与下拉菜单中，改完即生效。"
                     rules={[
                       { required: true, message: '请输入昵称' },
                       { max: 64, message: '昵称最长 64 个字符' },

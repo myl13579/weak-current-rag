@@ -6,7 +6,7 @@ import {
   KeyOutlined, IdcardOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { isAdmin as isCurrentUserAdmin, getCurrentUser } from '../auth/user';
+import { isAdmin as isCurrentUserAdmin, getCurrentUser, displayName } from '../auth/user';
 import { logout, USER_UPDATED_EVENT } from '../api/auth';
 import { useAvatarUrl } from '../hooks/useAvatarUrl';
 import { ProfileModal } from './ProfileModal';
@@ -56,7 +56,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   const userMenuItems = user
     ? [
-        { key: 'identity', icon: <UserOutlined />, label: `${user.username} (${user.role})`, disabled: true },
+        // 显示名（昵称优先）+ 登录用户名 + 角色：三者都可见，
+        // 避免把「昵称已改、用户名未变」误读成「修改没生效」
+        {
+          key: 'identity',
+          icon: <UserOutlined />,
+          label: `${displayName(user)}（${user.username} · ${user.role}）`,
+          disabled: true,
+        },
         { type: 'divider' as const },
         { key: 'profile', icon: <IdcardOutlined />, label: '修改昵称', onClick: () => setProfileOpen(true) },
         { key: 'password', icon: <KeyOutlined />, label: '修改密码', onClick: () => setProfileOpen(true) },
@@ -128,7 +135,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
               <Space style={{ cursor: 'pointer' }}>
                 <Avatar size="small" src={avatarUrl ?? undefined} icon={<UserOutlined />} />
-                <span>{user.username}</span>
+                {/* 显示名 = 昵称优先（见 auth/user.displayName）：此处若直接渲染
+                    username，改昵称后顶栏不会变化，用户会误以为修改没生效 */}
+                <span>{displayName(user)}</span>
                 {isCurrentUserAdmin() && (
                   <span style={{ color: 'var(--primary)', fontSize: 12 }}>· admin</span>
                 )}
