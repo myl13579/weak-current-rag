@@ -1,20 +1,76 @@
-import React from 'react';
-import { Card, List, Tag, Typography, Button, Empty, Space, Popconfirm } from 'antd';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Card, List, Tag, Typography, Button, Empty, Space, Popconfirm, message } from 'antd';
 import {
   DeleteOutlined, MessageOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { useChatStore } from '../store/chatStore';
+import { listSessions, fetchSession, removeSession, SessionSummary } from '../api/auth';
+import { useChatStore, ChatSession } from '../store/chatStore';
+import type { ChatMessage } from '../types';
 
 const { Text } = Typography;
 
+/**
+ * 对话历史：从后端 /api/sessions 加载当前用户的会话（按角色已分离），
+ * 「继续」拉取会话详情恢复进本地 store，「删除」同步后端。
+ */
 export const HistoryPage: React.FC = () => {
   const navigate = useNavigate();
-  const sessions = useChatStore(s => s.sessions);
-  const switchSession = useChatStore(s => s.switchSession);
-  const deleteSession = useChatStore(s => s.deleteSession);
+  const [items, setItems] = useState<SessionSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const loadRemoteSession = useChatStore(s => s.loadRemoteSession);
+  const deleteLocalSession = useChatStore(s => s.deleteSession);
 
-  if (sessions.length === 0) {
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setItems(await listSessions());
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载历史失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleContinue = async (id: string) => {
+    try {
+      const detail = await fetchSession(id);
+      const session: ChatSession = {
+        id: detail.id,
+        title: detail.title,
+        messages: (detail.messages as ChatMessage[]).map((m, i) => ({
+          id: m.id ?? `h_${i}_${Date.now()}`,
+          role: m.role,
+          content: m.content,
+          references: m.references,
+          timestamp: m.timestamp ?? new Date().toISOString(),
+        })),
+        createdAt: detail.created_at,
+        updatedAt: detail.updated_at,
+      };
+      loadRemoteSession(session);
+      navigate('/');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '打开会话失败');
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await removeSession(id);
+      deleteLocalSession(id);
+      message.success('已删除');
+      await load();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
+  if (!loading && items.length === 0) {
     return (
       <div className="history-container">
         <Card title="📋 对话历史">
@@ -33,12 +89,15 @@ export const HistoryPage: React.FC = () => {
 
   return (
     <div className="history-container">
-      <Card title={`📋 对话历史（${sessions.length}）`}>
+      <Card title={`📋 对话历史（${items.length}）`} extra={
+        <Button size="small" onClick={load} loading={loading}>刷新</Button>
+      }>
         <List
-          dataSource={sessions}
+          loading={loading}
+          dataSource={items}
           renderItem={session => {
-            const msgCount = session.messages.length;
-            const lastTime = new Date(session.updatedAt).toLocaleString('zh-CN');
+            const lastTime = new Date(session.updated_at).toLocaleString('zh-CN');
+            const msgCount = session.message_count ?? 0;
 
             return (
               <List.Item
@@ -46,16 +105,13 @@ export const HistoryPage: React.FC = () => {
                   <Button
                     type="link"
                     icon={<RightOutlined />}
-                    onClick={() => {
-                      switchSession(session.id);
-                      navigate('/');
-                    }}
+                    onClick={() => handleContinue(session.id)}
                   >
                     继续
                   </Button>,
                   <Popconfirm
                     title="删除此对话？"
-                    onConfirm={() => deleteSession(session.id)}
+                    onConfirm={() => handleDelete(session.id)}
                   >
                     <Button type="link" danger icon={<DeleteOutlined />} />
                   </Popconfirm>,
@@ -69,16 +125,7 @@ export const HistoryPage: React.FC = () => {
                       <Tag>{msgCount} 条消息</Tag>
                     </Space>
                   }
-                  description={
-                    <Space>
-                      <Text type="secondary">{lastTime}</Text>
-                      {session.messages.length > 0 && (
-                        <Text type="secondary" ellipsis style={{ maxWidth: 300 }}>
-                          {session.messages[session.messages.length - 1].content.slice(0, 60)}
-                        </Text>
-                      )}
-                    </Space>
-                  }
+                  description={<Text type="secondary">{lastTime}</Text>}
                 />
               </List.Item>
             );

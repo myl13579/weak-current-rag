@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "verify": "esbuild scripts/verify_review_fixes.mts --bundle --platform=node --format=cjs --outfile=.verify-fixes.cjs --log-level=warning && node .verify-fixes.cjs"
   },
   "dependencies": {
     "@ant-design/icons": "^5.3.0",

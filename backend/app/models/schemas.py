@@ -7,7 +7,6 @@ class Document(BaseModel):
     id: str
     content: str
     metadata: dict = {}
-    images: list[str] = []
     score: float = 0.0
     doc_type: str = "text"  # text | image | table | mixed
 

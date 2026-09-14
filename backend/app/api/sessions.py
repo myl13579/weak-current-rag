@@ -43,13 +43,17 @@ async def list_sessions(payload: dict = Depends(verify_token)):
 
 @router.post("")
 async def save_session(req: SessionSaveRequest, payload: dict = Depends(verify_token)):
-    session_service.save(
-        req.id,
-        str(payload["sub"]),
-        req.title,
-        req.messages,
-        role=str(payload.get("role") or "user"),
-    )
+    try:
+        session_service.save(
+            req.id,
+            str(payload["sub"]),
+            req.title,
+            req.messages,
+            role=str(payload.get("role") or "user"),
+        )
+    except ValueError as exc:
+        # 会话 id 已被他人占用：必须回错误，否则前端会把保存失败当成功（P0-3）
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     return {"status": "saved", "id": req.id}
 
 

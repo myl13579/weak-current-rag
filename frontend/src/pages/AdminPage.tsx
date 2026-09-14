@@ -161,9 +161,9 @@ const PromptsTab: React.FC = () => {
     },
     {
       title: '状态',
-      dataIndex: 'is_default',
+      dataIndex: 'is_overridden',
       width: 100,
-      render: v => (v ? <Tag>默认值</Tag> : <Tag color="green">已覆盖</Tag>),
+      render: v => (v ? <Tag color="green">已覆盖</Tag> : <Tag>默认值</Tag>),
     },
     {
       title: '操作',
@@ -174,7 +174,7 @@ const PromptsTab: React.FC = () => {
           <Button size="small" icon={<UndoOutlined />} onClick={() => openHistory(record.key)}>
             历史/回滚
           </Button>
-          {!record.is_default && (
+          {record.is_overridden && (
             <Popconfirm
               title="确认恢复默认值？"
               onConfirm={() => handleReset(record.key)}
@@ -298,7 +298,7 @@ const PromptHistory: React.FC<{
               style={{ marginBottom: 8 }}
               copyable={false}
             >
-              {new Date(item.updated_at).toLocaleString()} · {item.updated_by || '系统'}
+              {new Date(item.created_at).toLocaleString()} · {item.updated_by || '系统'}
             </Paragraph>
             <pre
               style={{
@@ -355,6 +355,7 @@ const UsersTab: React.FC = () => {
     { title: '用户名', dataIndex: 'username' },
     { title: '角色', dataIndex: 'role', width: 100, render: r => <Tag color={r === 'admin' ? 'red' : 'default'}>{r}</Tag> },
     { title: '昵称', dataIndex: 'nickname', render: v => v || '-' },
+    { title: '会话数', dataIndex: 'session_count', width: 100, render: v => (v ?? 0) },
     {
       title: '注册时间',
       dataIndex: 'created_at',

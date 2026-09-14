@@ -23,6 +23,8 @@ interface AuthResponse {
 export interface SessionSummary {
   id: string;
   title: string;
+  session_type?: string;
+  message_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -126,16 +128,18 @@ export async function saveSession(payload: {
   title: string;
   messages: unknown[];
 }): Promise<void> {
-  await fetch(`${BASE}/sessions`, {
+  const resp = await fetch(`${BASE}/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(payload),
   });
+  await unwrap<{ status: string; id: string }>(resp);
 }
 
 export async function removeSession(id: string): Promise<void> {
-  await fetch(`${BASE}/sessions/${encodeURIComponent(id)}`, {
+  const resp = await fetch(`${BASE}/sessions/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
+  await unwrap<{ status: string; id: string }>(resp);
 }

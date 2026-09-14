@@ -17,14 +17,16 @@ interface ChatStore {
 
   // 会话管理
   createSession: () => string;
+  /** 返回当前活跃会话 id；不存在则新建。内部读实时状态，避免调用方用到过期快照。 */
+  ensureActiveSession: () => string;
   switchSession: (id: string) => void;
   deleteSession: (id: string) => void;
+  loadRemoteSession: (session: ChatSession) => void;
 
   // 当前会话操作
   setLoading: (v: boolean) => void;
   setRole: (role: UserRole) => void;
   appendToLastMessage: (token: string) => void;
-  updateLastMessageRefs: (refs: ChatMessage['references']) => void;
   finalizeLastMessage: (content: string, refs: ChatMessage['references']) => void;
   addUserMessage: (content: string) => string;
   addAssistantPlaceholder: () => string;
@@ -62,6 +64,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     return id;
   },
 
+  ensureActiveSession: () => {
+    const { activeSessionId, createSession: create } = get();
+    return activeSessionId ?? create();
+  },
+
   switchSession: (id: string) => {
     set({ activeSessionId: id });
   },
@@ -73,6 +80,17 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         ? (sessions[0]?.id ?? null)
         : state.activeSessionId;
       return { sessions, activeSessionId };
+    });
+  },
+
+  // 从后端载入历史会话（upsert 进本地并设为当前活跃），供「历史记录 → 继续」使用
+  loadRemoteSession: (session: ChatSession) => {
+    set(state => {
+      const exists = state.sessions.some(s => s.id === session.id);
+      const sessions = exists
+        ? state.sessions.map(s => (s.id === session.id ? session : s))
+        : [session, ...state.sessions];
+      return { sessions, activeSessionId: session.id };
     });
   },
 
@@ -129,21 +147,6 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         const last = msgs[msgs.length - 1];
         if (last && last.role === 'assistant') {
           msgs[msgs.length - 1] = { ...last, content: last.content + token };
-        }
-        return { ...s, messages: msgs };
-      });
-      return { sessions };
-    });
-  },
-
-  updateLastMessageRefs: (refs: ChatMessage['references']) => {
-    set(state => {
-      const sessions = state.sessions.map(s => {
-        if (s.id !== state.activeSessionId) return s;
-        const msgs = [...s.messages];
-        const last = msgs[msgs.length - 1];
-        if (last && last.role === 'assistant') {
-          msgs[msgs.length - 1] = { ...last, references: refs };
         }
         return { ...s, messages: msgs };
       });

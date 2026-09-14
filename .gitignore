@@ -19,3 +19,6 @@ _*_probe.py
 _*_diag*.py
 _*.py
 _*.ps1
+
+# 回归测试打包产物
+.verify-fixes.cjs

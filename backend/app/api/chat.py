@@ -1,5 +1,7 @@
 # backend/app/api/chat.py
 import json
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
@@ -13,10 +15,13 @@ router = APIRouter(prefix="/api/chat", tags=["chat"])
 MAX_QUERY_CHARS = settings.max_query_chars
 MAX_SESSION_ID_CHARS = 64
 
+# 回答风格（persona）合法值 —— 注意与 JWT 里的权限 role(admin/user) 区分
+Persona = Literal["user", "engineer", "designer", "manager"]
+
 
 class ChatRequest(BaseModel):
     query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
-    role: str | None = None
+    role: Persona | None = None
     session_id: str | None = Field(default=None, max_length=MAX_SESSION_ID_CHARS)
 
 
@@ -39,7 +44,7 @@ async def ask_question(req: ChatRequest, payload: dict = Depends(verify_token)):
 @router.get("/stream")
 async def stream_answer(
     query: str = Query(..., min_length=1, max_length=MAX_QUERY_CHARS),
-    role: str | None = None,
+    role: Persona | None = None,
     session_id: str | None = Query(default=None, max_length=MAX_SESSION_ID_CHARS),
     payload: dict = Depends(verify_token),
 ):

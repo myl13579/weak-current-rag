@@ -1,16 +1,20 @@
-import type { ChatResponse, UserRole } from '../types';
 import { authHeaders } from './auth';
 
 const BASE_URL = '/api';
 
-export async function askQuestion(query: string, role?: UserRole): Promise<ChatResponse> {
-  const resp = await fetch(`${BASE_URL}/chat/ask`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...authHeaders() },
-    body: JSON.stringify({ query, role }),
-  });
-  if (!resp.ok) throw new Error(`API error: ${resp.status}`);
-  return resp.json();
+/** 统一解包：非 2xx 抛错（从响应体 detail 取可读信息，避免 403/404 静默成功）。 */
+async function unwrap<T>(resp: Response): Promise<T> {
+  if (!resp.ok) {
+    let detail = `请求失败 (${resp.status})`;
+    try {
+      const body = (await resp.json()) as { detail?: string };
+      if (body?.detail) detail = body.detail;
+    } catch {
+      /* 响应体非 JSON，保留默认信息 */
+    }
+    throw new Error(detail);
+  }
+  return (await resp.json()) as T;
 }
 
 export async function uploadDocument(
@@ -18,7 +22,7 @@ export async function uploadDocument(
   strategy: string = 'paragraph',
   chunkSize?: number,
   chunkOverlap?: number,
-): Promise<{ status: string; chunks: number }> {
+): Promise<{ status: string; chunks: number; replaced_chunks?: number }> {
   const form = new FormData();
   form.append('file', file);
   form.append('strategy', strategy);
@@ -29,8 +33,7 @@ export async function uploadDocument(
     headers: { ...authHeaders() }, // 需 admin 角色
     body: form,
   });
-  if (!resp.ok) throw new Error(`Upload failed: ${resp.status}`);
-  return resp.json();
+  return unwrap(resp);
 }
 
 export async function listDocuments(): Promise<{
@@ -39,12 +42,13 @@ export async function listDocuments(): Promise<{
   const resp = await fetch(`${BASE_URL}/knowledge/list`, {
     headers: { ...authHeaders() }, // 需登录
   });
-  return resp.json();
+  return unwrap(resp);
 }
 
 export async function deleteDocument(filename: string): Promise<void> {
-  await fetch(`${BASE_URL}/knowledge/delete?filename=${encodeURIComponent(filename)}`, {
+  const resp = await fetch(`${BASE_URL}/knowledge/delete?filename=${encodeURIComponent(filename)}`, {
     method: 'DELETE',
     headers: { ...authHeaders() }, // 需 admin 角色
   });
+  await unwrap<unknown>(resp);
 }

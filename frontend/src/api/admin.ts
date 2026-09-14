@@ -14,6 +14,7 @@ export interface AdminUser {
   role: string;
   nickname?: string | null;
   created_at: string;
+  session_count: number;
 }
 
 export interface BehaviorLog {
@@ -28,23 +29,26 @@ export interface BehaviorLog {
 export interface PromptInfo {
   key: string;
   content: string;
+  default_content?: string;
   version: number;
   updated_by?: string | null;
   updated_at?: string | null;
-  is_default: boolean;
+  is_overridden: boolean;
 }
 
 export interface PromptHistoryEntry {
   version: number;
   content: string;
   updated_by?: string | null;
-  updated_at: string;
+  created_at: string;
 }
 
 export interface AdminConversationSummary {
   id: string;
   user_id: string;
+  username?: string;
   title: string;
+  session_type: string;
   message_count: number;
   created_at: string;
   updated_at: string;

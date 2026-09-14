@@ -79,9 +79,10 @@ class SessionService:
                     {"id": session_id},
                 ).first()
                 if owner is not None:
-                    # 该 id 已被他人占用：不覆盖，也不报错暴露存在性
-                    session.commit()
-                    return
+                    # 该 id 已被他人占用：不覆盖他人数据，同时必须让调用方知晓。
+                    # 原实现静默 return，接口仍回 {"status":"saved"}，使前端把
+                    # 保存失败当成成功（详见代码审查 P0-3）。
+                    raise ValueError("会话 ID 已被占用，请重新创建会话")
                 session.execute(
                     text(f"""
                         INSERT INTO chat_sessions
@@ -100,13 +101,13 @@ class SessionService:
     def list_for_user(
         self, user_id: str, role: str | None = None, limit: int = 100
     ) -> list[dict]:
-        """个人历史列表：按调用方角色过滤 session_type，列表不返回消息体。"""
+        """个人历史列表：按调用方角色过滤 session_type；返回消息数，不返回消息体。"""
         session_type = _role_to_type(role)
         session = db.get_session()
         try:
             rows = session.execute(
                 text("""
-                    SELECT id, title, session_type, created_at, updated_at
+                    SELECT id, title, session_type, messages, created_at, updated_at
                     FROM chat_sessions
                     WHERE user_id = :uid AND session_type = :type
                     ORDER BY updated_at DESC LIMIT :lim
@@ -121,6 +122,7 @@ class SessionService:
                 "id": row._mapping["id"],
                 "title": row._mapping["title"],
                 "session_type": row._mapping["session_type"],
+                "message_count": len(_parse_messages(row._mapping["messages"])),
                 "created_at": str(row._mapping["created_at"]),
                 "updated_at": str(row._mapping["updated_at"]),
             }
@@ -179,9 +181,10 @@ class SessionService:
     # ---------- 管理员视图（仅由 /api/admin/* 调用，需 admin 权限） ----------
 
     def list_all(self, limit: int = 100, user_id: str | None = None) -> list[dict]:
-        """跨用户列出会话（含用户名与类型），可按用户过滤；不按角色过滤 ——"""
+        """跨用户列出会话（含用户名、类型、消息数），可按用户过滤；不按角色过滤。"""
         sql = """
-            SELECT s.id, s.user_id, u.username, s.title, s.session_type, s.updated_at
+            SELECT s.id, s.user_id, u.username, s.title, s.session_type,
+                   s.messages, s.created_at, s.updated_at
             FROM chat_sessions s
             LEFT JOIN users u ON u.id = s.user_id
         """
@@ -204,6 +207,8 @@ class SessionService:
                 "username": r._mapping["username"],
                 "title": r._mapping["title"],
                 "session_type": r._mapping["session_type"],
+                "message_count": len(_parse_messages(r._mapping["messages"])),
+                "created_at": str(r._mapping["created_at"]),
                 "updated_at": str(r._mapping["updated_at"]),
             }
             for r in rows
@@ -229,13 +234,15 @@ class SessionService:
         if row is None:
             return None
         m = row._mapping
+        messages = _parse_messages(m["messages"])
         return {
             "id": m["id"],
             "user_id": m["user_id"],
             "username": m["username"],
             "title": m["title"],
             "session_type": m["session_type"],
-            "messages": _parse_messages(m["messages"]),
+            "message_count": len(messages),
+            "messages": messages,
             "created_at": str(m["created_at"]),
             "updated_at": str(m["updated_at"]),
         }

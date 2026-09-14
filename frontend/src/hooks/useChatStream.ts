@@ -77,12 +77,15 @@ export function useChatStream() {
     const store = useChatStore.getState();
     if (!text || store.loading) return;
 
-    if (!store.activeSessionId) store.createSession();
+    // F20：把 session_id 传给后端，作为 checkpointer 的 thread_id 实现多轮记忆。
+    // ensureActiveSession() 内部读实时状态：store 是本次调用开始时的快照，
+    // 若在此处才新建会话，快照上的 activeSessionId 仍为 null，会把首轮问答
+    // 打到一次性 thread 上、丢失首轮记忆。
+    const sessionId = store.ensureActiveSession();
     store.addUserMessage(text);
     store.addAssistantPlaceholder();
     store.setLoading(true);
-    // F20：把 session_id 传给后端，作为 checkpointer 的 thread_id 实现多轮记忆
-    socketRef.current?.ask(text, store.role, store.activeSessionId ?? undefined);
+    socketRef.current?.ask(text, store.role, sessionId);
   }, []);
 
   const cancel = useCallback(() => {

@@ -2,7 +2,6 @@ export interface Document {
   id: string;
   content: string;
   metadata: Record<string, unknown>;
-  images: string[];
   score: number;
   doc_type: string;
   /** API references 返回的简化字段 */
