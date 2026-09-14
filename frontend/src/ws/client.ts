@@ -8,6 +8,7 @@
  * - wss：前端按页面协议自动选择 ws/wss，TLS 由反向代理终止
  */
 import { getToken } from '../auth/token';
+import type { IntentInfo, Reference } from '../types';
 
 export interface AuthOkFrame {
   type: 'auth_ok';
@@ -15,10 +16,12 @@ export interface AuthOkFrame {
   role: string;
 }
 
+/** 一轮结束帧 —— 字段与后端 `/api/chat/ask` 的 ChatAnswerResponse 同构 */
 export interface DoneFrame {
   type: 'done';
   answer: string;
-  references: unknown[];
+  references: Reference[];
+  intent: IntentInfo | null;
   from_web: boolean;
   needs_clarification: boolean;
 }

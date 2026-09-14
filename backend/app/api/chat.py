@@ -8,6 +8,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.core.orchestrator import orchestrator
 from app.middleware.auth import verify_token
 from app.config.settings import settings
+from app.models.responses import ChatAnswerResponse
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -25,7 +26,7 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=MAX_SESSION_ID_CHARS)
 
 
-@router.post("/ask")
+@router.post("/ask", response_model=ChatAnswerResponse)
 async def ask_question(req: ChatRequest, payload: dict = Depends(verify_token)):
     """非流式问答（需登录）。
 
@@ -64,6 +65,7 @@ async def stream_answer(
                 yield {"event": "done", "data": json.dumps({
                     "answer": data["answer"],
                     "references": data["references"],
+                    "intent": data.get("intent"),
                     "from_web": data["from_web"],
                     "needs_clarification": data.get("needs_clarification", False),
                 })}

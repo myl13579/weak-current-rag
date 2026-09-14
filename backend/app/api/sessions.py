@@ -9,6 +9,12 @@ from pydantic import BaseModel, Field, field_validator
 from app.api.auth import client_ip
 from app.config.settings import settings
 from app.middleware.auth import verify_token
+from app.models.responses import (
+    SessionDeletedResponse,
+    SessionDetail,
+    SessionListResponse,
+    SessionSavedResponse,
+)
 from app.services.behavior_service import behavior_service
 from app.services.session_service import session_service
 
@@ -31,7 +37,7 @@ class SessionSaveRequest(BaseModel):
         return value
 
 
-@router.get("")
+@router.get("", response_model=SessionListResponse)
 async def list_sessions(payload: dict = Depends(verify_token)):
     """当前用户的会话列表：按调用方角色过滤 session_type（admin/user 分离）。"""
     return {
@@ -41,7 +47,7 @@ async def list_sessions(payload: dict = Depends(verify_token)):
     }
 
 
-@router.post("")
+@router.post("", response_model=SessionSavedResponse)
 async def save_session(req: SessionSaveRequest, payload: dict = Depends(verify_token)):
     try:
         session_service.save(
@@ -57,7 +63,7 @@ async def save_session(req: SessionSaveRequest, payload: dict = Depends(verify_t
     return {"status": "saved", "id": req.id}
 
 
-@router.get("/{session_id}")
+@router.get("/{session_id}", response_model=SessionDetail)
 async def get_session(session_id: str, payload: dict = Depends(verify_token)):
     session = session_service.get(
         session_id, str(payload["sub"]), role=str(payload.get("role") or "user")
@@ -67,7 +73,7 @@ async def get_session(session_id: str, payload: dict = Depends(verify_token)):
     return session
 
 
-@router.delete("/{session_id}")
+@router.delete("/{session_id}", response_model=SessionDeletedResponse)
 async def delete_session(
     session_id: str, request: Request, payload: dict = Depends(verify_token)
 ):

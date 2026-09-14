@@ -251,6 +251,215 @@ def test_e2e_ws_chat_roundtrip(client: TestClient) -> None:
 
 
 # ======================================================================
+# P2-1 全部端点必须声明 response_model（契约有机制保障）
+# ======================================================================
+
+
+def test_p2_1_all_endpoints_have_response_model() -> None:
+    print("\n--- P2-1 全端点声明 response_model ---")
+
+    spec = app.openapi()
+    missing: list[str] = []
+    for path, operations in spec["paths"].items():
+        for method, operation in operations.items():
+            if method not in ("get", "post", "put", "delete"):
+                continue
+            ok = "200" in operation.get("responses", {}) and "content" in operation[
+                "responses"
+            ]["200"]
+            if not ok:
+                missing.append(f"{method.upper()} {path}")
+    check(not missing, f"所有端点均有响应模型（缺失: {missing or '无'}）")
+
+    schemas = spec["components"]["schemas"]
+    for name in (
+        "ChatAnswerResponse",
+        "ReferenceItem",
+        "IntentInfo",
+        "TokenResponse",
+        "UserPublic",
+        "SessionListResponse",
+        "SessionDetail",
+        "KnowledgeUploadResponse",
+        "KnowledgeListResponse",
+        "AdminUserListResponse",
+        "BehaviorLogListResponse",
+        "PromptInfo",
+        "PromptHistoryResponse",
+        "AdminConversationDetail",
+        "ConversationSummaryResponse",
+        "HealthResponse",
+    ):
+        check(name in schemas, f"响应模型已导出到 OpenAPI: {name}")
+
+    # 契约字段固定：references 不含内部 metadata / doc_type
+    ref_props = set(schemas["ReferenceItem"]["properties"])
+    check(
+        ref_props == {"id", "content", "score", "source", "title", "filename"},
+        f"ReferenceItem 字段集收敛（实际 {sorted(ref_props)}）",
+    )
+
+
+# ======================================================================
+# P1-1 references 只返回语义化来源，不泄露内部存储路径
+# ======================================================================
+
+
+def test_p1_1_reference_source_semantic() -> None:
+    print("\n--- P1-1 references 来源语义化 ---")
+
+    import json as _json
+
+    from app.core.graph import _build_references
+    from app.models.schemas import Document
+
+    local = Document(
+        id="c1",
+        content="综合布线包含六个子系统",
+        metadata={"source": "uploads/3da3b568c4304.docx", "filename": "规范.docx"},
+        score=0.82,
+    )
+    web = Document(
+        id="web_0",
+        content="网络资料",
+        metadata={"source": "web", "title": "标题", "url": "https://example.com"},
+        score=0.5,
+    )
+
+    refs = _build_references([local], [web])
+    check(
+        [r["source"] for r in refs] == ["local", "web"],
+        f"source 为语义枚举 local/web（实际 {[r['source'] for r in refs]}）",
+    )
+    check(
+        "uploads/" not in _json.dumps(refs, ensure_ascii=False),
+        "响应体中不含内部存储路径 uploads/…",
+    )
+    check(
+        set(refs[0]) == {"id", "content", "score", "source", "title", "filename"},
+        f"引用项字段集收敛（实际 {sorted(refs[0])}）",
+    )
+    check(len(refs[0]["content"]) <= 300, "引用正文截断到 300 字以内")
+
+
+# ======================================================================
+# P2-2 前后端契约一致：问答出参结构 / 提示词出参同构
+# ======================================================================
+
+
+def test_p2_2_chat_contract(client: TestClient) -> None:
+    print("\n--- P2-2 问答出参契约 ---")
+
+    user = _register(client, "frank_contract")
+    auth = _headers(user["token"])
+
+    r = client.post("/api/chat/ask", json={"query": "综合布线包含哪些子系统？"}, headers=auth)
+    check(r.status_code == 200, f"非流式问答 → 200（实际 {r.status_code}）")
+    if r.status_code == 200:
+        body = r.json()
+        check(
+            set(body) == {"answer", "references", "intent", "from_web", "needs_clarification"},
+            f"响应字段与 ChatAnswerResponse 一致（实际 {sorted(body)}）",
+        )
+        intent = body["intent"]
+        check(
+            intent is None or set(intent) == {"role", "intent_type", "entities", "confidence"},
+            f"intent 为 null 或 IntentInfo 字段集（实际 {intent}）",
+        )
+        if intent is not None:
+            check("raw_query" not in intent, "intent 不向外暴露 raw_query（原文留在服务端）")
+        check(isinstance(body["references"], list), "references 为数组")
+
+    # role 只接受 Persona 字面量
+    r = client.post("/api/chat/ask", json={"query": "q", "role": "hacker"}, headers=auth)
+    check(r.status_code == 422, f"非法 role → 422（实际 {r.status_code}）")
+    r = client.post("/api/chat/ask", json={"query": ""}, headers=auth)
+    check(r.status_code == 422, f"空 query → 422（实际 {r.status_code}）")
+
+
+def test_p2_2_prompt_contract(client: TestClient) -> None:
+    print("\n--- P2-2c 提示词出参同构 ---")
+
+    admin = user_service.create_user("admin_prompt", "Str0ng-Pass", role="admin")
+    from app.middleware.auth import create_access_token
+
+    auth = _headers(create_access_token({"sub": admin["id"], "role": "admin"}))
+
+    listed = client.get("/api/admin/prompts", headers=auth).json()["prompts"]
+    list_shape = set(listed[0])
+    check(len(listed) == 3, f"默认提示词 3 条（实际 {len(listed)}）")
+
+    updated = client.put(
+        "/api/admin/prompts/answer_generator",
+        json={"content": "你是弱电助手。"},
+        headers=auth,
+    )
+    check(updated.status_code == 200, f"更新提示词 → 200（实际 {updated.status_code}）")
+    check(
+        set(updated.json()) == list_shape,
+        f"update 出参与列表元素同构（实际 {sorted(updated.json())}）",
+    )
+    check(updated.json()["is_overridden"] is True, "update 后 is_overridden 为 true")
+
+    history = client.get("/api/admin/prompts/answer_generator/history", headers=auth).json()
+    version = history["history"][0]["version"]
+    rolled = client.post(
+        "/api/admin/prompts/answer_generator/rollback",
+        json={"version": version},
+        headers=auth,
+    )
+    check(
+        rolled.status_code == 200 and set(rolled.json()) == list_shape,
+        f"rollback 出参与列表元素同构（实际 {rolled.status_code}）",
+    )
+
+    reset = client.post("/api/admin/prompts/answer_generator/reset", headers=auth)
+    check(reset.status_code == 200, f"reset → 200（实际 {reset.status_code}）")
+    check(
+        set(reset.json()) == list_shape and reset.json()["is_overridden"] is False,
+        "reset 出参同构且 is_overridden 复位为 false",
+    )
+
+    # reset 未知 key 必须 404，而不是静默返回空内容
+    r = client.post("/api/admin/prompts/not_a_key/reset", headers=auth)
+    check(r.status_code == 404, f"reset 未知 key → 404（实际 {r.status_code}）")
+
+    # rollback 未知版本仍为 404
+    r = client.post(
+        "/api/admin/prompts/answer_generator/rollback", json={"version": 999}, headers=auth
+    )
+    check(r.status_code == 404, f"rollback 未知版本 → 404（实际 {r.status_code}）")
+
+
+def test_p2_2_other_contracts(client: TestClient) -> None:
+    print("\n--- P2-2 其余出参契约 ---")
+
+    admin = user_service.create_user("admin_shape", "Str0ng-Pass", role="admin")
+    from app.middleware.auth import create_access_token
+
+    auth = _headers(create_access_token({"sub": admin["id"], "role": "admin"}))
+
+    health = client.get("/api/health").json()
+    check(set(health) == {"status", "version"}, f"health 字段集（实际 {sorted(health)}）")
+
+    users = client.get("/api/admin/users", headers=auth).json()["users"]
+    check(
+        set(users[0])
+        == {"id", "username", "role", "nickname", "created_at", "session_count"},
+        f"admin 用户项字段集（实际 {sorted(users[0])}）",
+    )
+
+    logs = client.get("/api/admin/behavior-logs", headers=auth).json()["logs"]
+    check(
+        logs and set(logs[0]) == {"id", "user_id", "action", "detail", "ip", "created_at"},
+        f"行为日志项字段集（实际 {sorted(logs[0]) if logs else '空'}）",
+    )
+
+    docs = client.get("/api/knowledge/list", headers=auth).json()["documents"]
+    check(isinstance(docs, list), "知识库列表返回 documents 数组")
+
+
+# ======================================================================
 # 相邻功能回归：认证 / 资料 / 权限
 # ======================================================================
 
@@ -318,6 +527,11 @@ def main() -> int:
         test_p0_2_session_thread_mapping(client)
         test_p0_1_nginx_ws_proxy()
         test_e2e_ws_chat_roundtrip(client)
+        test_p2_1_all_endpoints_have_response_model()
+        test_p1_1_reference_source_semantic()
+        test_p2_2_chat_contract(client)
+        test_p2_2_prompt_contract(client)
+        test_p2_2_other_contracts(client)
         test_regression_auth_and_profile(client)
         test_regression_admin_guard(client)
 

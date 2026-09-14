@@ -21,15 +21,16 @@ export interface BehaviorLog {
   id: number;
   user_id?: string | null;
   action: string;
-  detail: unknown;
+  detail: Record<string, unknown>;
   ip?: string | null;
   created_at: string;
 }
 
+/** 提示词完整状态 —— `update` / `rollback` / `reset` 与列表元素同构 */
 export interface PromptInfo {
   key: string;
   content: string;
-  default_content?: string;
+  default_content?: string | null;
   version: number;
   updated_by?: string | null;
   updated_at?: string | null;
@@ -45,8 +46,8 @@ export interface PromptHistoryEntry {
 
 export interface AdminConversationSummary {
   id: string;
-  user_id: string;
-  username?: string;
+  user_id: string | null;
+  username?: string | null;
   title: string;
   session_type: string;
   message_count: number;
@@ -55,7 +56,8 @@ export interface AdminConversationSummary {
 }
 
 export interface AdminConversationDetail extends AdminConversationSummary {
-  messages: Array<{ role: string; content: string }>;
+  /** 历史会话消息按 `list[dict]` 原样存取，字段不保证齐全 */
+  messages: Array<{ role?: string; content?: string }>;
 }
 
 async function unwrap<T>(resp: Response): Promise<T> {

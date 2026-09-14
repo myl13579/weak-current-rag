@@ -128,12 +128,18 @@ rag_graph = build_graph()
 
 
 def _build_references(docs: list, web_docs: list) -> list[dict]:
+    """构造引用列表。
+
+    只返回语义化来源（local/web）+ 展示用信息，**不透出 `metadata["source"]`**：
+    本地文档的该字段是 `uploads/<uuid>.<ext>` 内部存储路径，与 `_format_context`
+    对提示词侧的保护策略保持一致（代码审查 P1-1）。
+    """
     return [
         {
             "id": d.id,
             "content": d.content[:300],
             "score": d.score,
-            "source": d.metadata.get("source", "local"),
+            "source": "web" if d.metadata.get("source") == "web" else "local",
             "title": d.metadata.get("title", ""),
             "filename": d.metadata.get("filename", ""),
         }
@@ -173,7 +179,7 @@ async def answer(
     session_id: str | None = None,
     user_id: str | None = None,
 ) -> dict:
-    """非流式问答，响应结构与旧版 orchestrator 保持一致。"""
+    """非流式问答，响应结构与流式 done 帧保持一致。"""
     state = await rag_graph.ainvoke(
         _initial_state(query, user_role), config=_config(session_id, user_id)
     )
@@ -183,7 +189,9 @@ async def answer(
         "references": _build_references(
             state.get("docs", []), state.get("web_docs", [])
         ),
-        "intent": intent.model_dump() if intent else {},
+        # 无意图时返回 None，而不是空 dict —— 出参模型声明为 Optional，
+        # 空 dict 会因缺少必填字段导致响应校验失败
+        "intent": intent.model_dump(exclude={"raw_query"}) if intent else None,
         "from_web": bool(state.get("web_docs")),
         "needs_clarification": bool(state.get("needs_clarification")),
     }
@@ -221,6 +229,13 @@ async def stream_answer(
             "answer": final.get("answer", ""),
             "references": _build_references(
                 final.get("docs", []), final.get("web_docs", [])
+            ),
+            # 与非流式 answer() 同构：流式链路此前缺少 intent，导致同一字段
+            # 只在一条链路上可用（代码审查 P2-2b）
+            "intent": (
+                final["intent"].model_dump(exclude={"raw_query"})
+                if final.get("intent")
+                else None
             ),
             "from_web": bool(final.get("web_docs")),
             "needs_clarification": bool(final.get("needs_clarification")),

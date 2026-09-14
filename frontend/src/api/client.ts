@@ -22,7 +22,13 @@ export async function uploadDocument(
   strategy: string = 'paragraph',
   chunkSize?: number,
   chunkOverlap?: number,
-): Promise<{ status: string; chunks: number; replaced_chunks?: number }> {
+): Promise<{
+  status: string;
+  chunks: number;
+  replaced_chunks: number;
+  filename: string;
+  strategy: string;
+}> {
   const form = new FormData();
   form.append('file', file);
   form.append('strategy', strategy);

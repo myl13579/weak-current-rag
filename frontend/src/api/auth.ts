@@ -4,6 +4,7 @@
  * 统一在此处注入 Authorization 头，业务组件不直接接触 token。
  */
 import { clearToken, getToken, setToken } from '../auth/token';
+import type { Reference } from '../types';
 
 const BASE = '/api';
 
@@ -20,17 +21,35 @@ interface AuthResponse {
   user: AuthUser;
 }
 
+/**
+ * 会话消息：后端按 `list[dict]` 原样存取，结构由写入方决定，
+ * 因此这里按可选字段声明，读取方需自行兜底（收紧为强类型属 P3-5 范围）。
+ */
+export interface SessionMessage {
+  id?: string;
+  role: 'user' | 'assistant';
+  content: string;
+  references?: Reference[];
+  timestamp?: string;
+}
+
 export interface SessionSummary {
   id: string;
   title: string;
-  session_type?: string;
-  message_count?: number;
+  session_type: string;
+  message_count: number;
   created_at: string;
   updated_at: string;
 }
 
-export interface SessionDetail extends SessionSummary {
-  messages: unknown[];
+/** 会话详情：后端不回 `message_count`，故不继承 SessionSummary */
+export interface SessionDetail {
+  id: string;
+  title: string;
+  session_type: string;
+  messages: SessionMessage[];
+  created_at: string;
+  updated_at: string;
 }
 
 export function authHeaders(): Record<string, string> {

@@ -13,6 +13,16 @@ import logging
 
 from app.api.auth import client_ip
 from app.middleware.auth import require_role
+from app.models.responses import (
+    AdminConversationDetail,
+    AdminConversationListResponse,
+    AdminUserListResponse,
+    BehaviorLogListResponse,
+    ConversationSummaryResponse,
+    PromptHistoryResponse,
+    PromptInfo,
+    PromptListResponse,
+)
 from app.services.behavior_service import behavior_service
 from app.services.llm_factory import get_chat_model, is_llm_configured
 from app.services.prompt_service import prompt_service
@@ -42,7 +52,7 @@ class PromptRollback(BaseModel):
 # --------------------------- 用户信息 ---------------------------
 
 
-@router.get("/users")
+@router.get("/users", response_model=AdminUserListResponse)
 async def list_users():
     return {"users": user_service.list_users()}
 
@@ -50,7 +60,7 @@ async def list_users():
 # --------------------------- 行为监控 ---------------------------
 
 
-@router.get("/behavior-logs")
+@router.get("/behavior-logs", response_model=BehaviorLogListResponse)
 async def list_behavior_logs(limit: int = 100, user_id: str | None = None):
     """行为日志。仅含行为元数据，不含对话原文。"""
     return {"logs": behavior_service.recent(limit=min(limit, 500), user_id=user_id)}
@@ -59,12 +69,12 @@ async def list_behavior_logs(limit: int = 100, user_id: str | None = None):
 # --------------------------- 提示词管理 ---------------------------
 
 
-@router.get("/prompts")
+@router.get("/prompts", response_model=PromptListResponse)
 async def list_prompts():
     return {"prompts": prompt_service.get_all()}
 
 
-@router.put("/prompts/{key}")
+@router.put("/prompts/{key}", response_model=PromptInfo)
 async def update_prompt(
     key: str, req: PromptUpdate, payload: dict = Depends(_admin)
 ):
@@ -75,12 +85,12 @@ async def update_prompt(
     return result
 
 
-@router.get("/prompts/{key}/history")
+@router.get("/prompts/{key}/history", response_model=PromptHistoryResponse)
 async def prompt_history(key: str, limit: int = 20):
     return {"history": prompt_service.history(key, limit=min(limit, 100))}
 
 
-@router.post("/prompts/{key}/rollback")
+@router.post("/prompts/{key}/rollback", response_model=PromptInfo)
 async def rollback_prompt(
     key: str, req: PromptRollback, payload: dict = Depends(_admin)
 ):
@@ -90,15 +100,18 @@ async def rollback_prompt(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
-@router.post("/prompts/{key}/reset")
+@router.post("/prompts/{key}/reset", response_model=PromptInfo)
 async def reset_prompt(key: str):
-    return prompt_service.reset(key)
+    try:
+        return prompt_service.reset(key)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
 # --------------------------- 对话查看与摘要 ---------------------------
 
 
-@router.get("/conversations")
+@router.get("/conversations", response_model=AdminConversationListResponse)
 async def list_conversations(limit: int = 100, user_id: str | None = None):
     return {
         "conversations": session_service.list_all(
@@ -107,7 +120,7 @@ async def list_conversations(limit: int = 100, user_id: str | None = None):
     }
 
 
-@router.get("/conversations/{session_id}")
+@router.get("/conversations/{session_id}", response_model=AdminConversationDetail)
 async def get_conversation(session_id: str):
     session = session_service.get_any(session_id)
     if session is None:
@@ -117,7 +130,7 @@ async def get_conversation(session_id: str):
     return session
 
 
-@router.post("/conversations/{session_id}/summary")
+@router.post("/conversations/{session_id}/summary", response_model=ConversationSummaryResponse)
 async def summarize_conversation(
     session_id: str, request: Request, payload: dict = Depends(_admin)
 ):

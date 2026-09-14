@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import client_ip
 from app.middleware.auth import verify_token
+from app.models.responses import AvatarUploadResponse, UserPublic
 from app.services.behavior_service import behavior_service
 from app.services.storage import storage
 from app.services.user_service import user_service
@@ -37,7 +38,7 @@ def _detect_image_type(head: bytes) -> str | None:
     return None
 
 
-@router.get("/profile")
+@router.get("/profile", response_model=UserPublic)
 async def get_profile(payload: dict = Depends(verify_token)):
     user = user_service.get_by_id(str(payload.get("sub", "")))
     if user is None:
@@ -45,7 +46,7 @@ async def get_profile(payload: dict = Depends(verify_token)):
     return user
 
 
-@router.put("/profile")
+@router.put("/profile", response_model=UserPublic)
 async def update_profile(
     req: ProfileUpdate, request: Request, payload: dict = Depends(verify_token)
 ):
@@ -65,7 +66,7 @@ async def update_profile(
     return user
 
 
-@router.post("/avatar")
+@router.post("/avatar", response_model=AvatarUploadResponse)
 async def upload_avatar(
     request: Request,
     file: UploadFile = File(...),

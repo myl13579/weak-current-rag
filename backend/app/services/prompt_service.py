@@ -28,6 +28,52 @@ class PromptService:
             return row._mapping["content"]
         return DEFAULT_PROMPTS.get(key, "")
 
+    def get_info(self, key: str) -> dict | None:
+        """返回单个提示词的完整信息，与 `get_all()` 的元素同构。
+
+        供 update / rollback / reset 复用：三个动作此前各自返回不同字段集
+        （{key,content,version} / {key,content,is_overridden}），同一资源在
+        不同动作下结构不一致（代码审查 P2-2c）。
+
+        key 既不在默认集合、也无覆盖记录时返回 None，由调用方转 404。
+        """
+        session = db.get_session()
+        try:
+            row = session.execute(
+                text("""
+                    SELECT key, content, version, updated_by, updated_at
+                    FROM system_prompts WHERE key = :k
+                """),
+                {"k": key},
+            ).first()
+        finally:
+            session.close()
+
+        default = DEFAULT_PROMPTS.get(key)
+        if row is None:
+            if default is None:
+                return None
+            return {
+                "key": key,
+                "content": default,
+                "default_content": default,
+                "version": 0,
+                "updated_by": None,
+                "updated_at": None,
+                "is_overridden": False,
+            }
+
+        m = row._mapping
+        return {
+            "key": key,
+            "content": m["content"],
+            "default_content": default,
+            "version": m["version"],
+            "updated_by": m["updated_by"],
+            "updated_at": str(m["updated_at"]),
+            "is_overridden": True,
+        }
+
     def get_all(self) -> list[dict]:
         """列出全部提示词（含是否有覆盖、当前版本）。"""
         session = db.get_session()
@@ -142,7 +188,8 @@ class PromptService:
         finally:
             session.close()
 
-        return {"key": key, "content": content, "version": version}
+        # 行刚写入，get_info 必然命中；返回完整结构以便与 list 元素同构
+        return self.get_info(key)
 
     def history(self, key: str, limit: int = 20) -> list[dict]:
         session = db.get_session()
@@ -188,7 +235,14 @@ class PromptService:
         return self.update(key, row._mapping["content"], updated_by)
 
     def reset(self, key: str) -> dict:
-        """恢复默认：删除覆盖记录。"""
+        """恢复默认：删除覆盖记录。
+
+        未知 key（既无默认值也无覆盖记录）抛 ValueError 交由接口转 404——
+        原实现对该情况静默返回 content="" 的"成功"响应。
+        """
+        if self.get_info(key) is None:
+            raise ValueError(f"未知的提示词 key: {key}")
+
         session = db.get_session()
         try:
             session.execute(
@@ -197,7 +251,7 @@ class PromptService:
             session.commit()
         finally:
             session.close()
-        return {"key": key, "content": self.get(key), "is_overridden": False}
+        return self.get_info(key)
 
 
 prompt_service = PromptService()

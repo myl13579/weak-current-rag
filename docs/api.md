@@ -116,12 +116,27 @@ Authorization: Bearer <token>
 200 OK
 {
   "answer": "综合布线系统通常包含工作区、水平、垂直干线、设备间、管理间和建筑群六个子系统。",
-  "references": [{"id": "chunk_xxx_0", "source": "本地知识库", "filename": "01-综合布线.md", "score": 0.86}],
-  "intent": {"role": "user", "intent_type": "query", "confidence": 0.92},
+  "references": [
+    {
+      "id": "chunk_xxx_0",
+      "content": "……（片段前 300 字）",
+      "score": 0.86,
+      "source": "local",
+      "title": "综合布线系统基础知识",
+      "filename": "01-综合布线系统基础知识.md"
+    }
+  ],
+  "intent": {"role": "user", "intent_type": "query", "entities": [], "confidence": 0.92},
   "from_web": false,
   "needs_clarification": false
 }
 ```
+
+> `references[].source` 只有两种语义值：`local`（本地知识库）/ `web`（联网搜索）。
+> 出于信息隐藏考虑，**不返回**服务器内部存储路径（如 `uploads/<uuid>.pdf`）；
+> 引用项也不含内部 `metadata` 字段。`intent` 为 `null` 表示本轮未得到意图分类结果。
+>
+> WebSocket `done` 帧与 SSE `done` 事件均返回**同一结构**（含 `intent`）。
 
 ### 上传文档
 
@@ -135,8 +150,18 @@ file=规范.pdf & strategy=paragraph & chunk_size=1024 & chunk_overlap=128
 
 ```json
 200 OK
-{"status": "success", "chunks": 42, "filename": "规范.pdf", "strategy": "paragraph"}
+{
+  "status": "success",
+  "chunks": 42,
+  "replaced_chunks": 40,
+  "filename": "规范.pdf",
+  "strategy": "paragraph"
+}
 ```
+
+> `replaced_chunks` 为本次上传前按同名文件清理掉的旧分块数（重复上传不会成倍堆积）。
+> 注意 `chunk_size` / `chunk_overlap` 的单位是**字符**，界面上标注为 "Token" 属历史遗留
+> 措辞（见代码审查 P1-3，尚未统一）。
 
 ### 更新提示词
 
@@ -149,8 +174,19 @@ Authorization: Bearer <token>
 
 ```json
 200 OK
-{"key": "answer_generator", "version": 3, "is_default": false}
+{
+  "key": "answer_generator",
+  "content": "你是弱电助手，回答时……",
+  "default_content": "你是弱电领域智能助手。回答时遵循：……",
+  "version": 3,
+  "updated_by": "admin-uid",
+  "updated_at": "2026-09-14 09:20:00",
+  "is_overridden": true
+}
 ```
+
+> `update` / `rollback` / `reset` 三个动作返回**同一结构**（与 `GET /api/admin/prompts`
+> 的元素一致），便于前端直接复用同一份类型。`reset` 对未知 key 返回 404。
 
 ## 4. 错误码约定
 
@@ -159,11 +195,12 @@ Authorization: Bearer <token>
 | 400 | 参数校验失败 / 非法文件类型 / 弱密码 / 重复用户名 |
 | 401 | 未认证 / token 无效或过期 |
 | 403 | 权限不足（如普通用户访问 admin 接口） |
-| 404 | 资源不存在（会话、文档、用户） |
+| 404 | 资源不存在（会话、文档、用户、提示词 key） |
+| 409 | 会话 id 已被他人占用（`POST /api/sessions`） |
 | 429 | 触发限流（20 次/分钟，`Retry-After` 头给出等待秒数） |
 | 500 | 服务器内部错误（生产环境不泄露内部细节） |
 | 502 | 上游 LLM 调用失败（摘要接口） |
-| 503 | 未配置 LLM API Key（摘要/生成） |
+| 503 | 未配置 LLM API Key（摘要接口；问答链路改为在 `answer` 内返回可读提示，不返回 503） |
 
 ## 5. WebSocket 协议
 

@@ -6,7 +6,6 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { listSessions, fetchSession, removeSession, SessionSummary } from '../api/auth';
 import { useChatStore, ChatSession } from '../store/chatStore';
-import type { ChatMessage } from '../types';
 
 const { Text } = Typography;
 
@@ -42,7 +41,7 @@ export const HistoryPage: React.FC = () => {
       const session: ChatSession = {
         id: detail.id,
         title: detail.title,
-        messages: (detail.messages as ChatMessage[]).map((m, i) => ({
+        messages: detail.messages.map((m, i) => ({
           id: m.id ?? `h_${i}_${Date.now()}`,
           role: m.role,
           content: m.content,

@@ -87,6 +87,7 @@ async def _stream_answer(send: SendFn, frame: dict, user_id: str) -> None:
                         "type": "done",
                         "answer": event.get("answer", ""),
                         "references": event.get("references", []),
+                        "intent": event.get("intent"),
                         "from_web": event.get("from_web", False),
                         "needs_clarification": event.get("needs_clarification", False),
                     }

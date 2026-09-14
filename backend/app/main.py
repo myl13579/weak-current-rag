@@ -16,6 +16,7 @@ from app.api.user import router as user_router
 from app.api.ws import router as ws_router
 from app.core.graph import close_checkpointer, init_checkpointer
 from app.middleware.rate_limit import rate_limit_middleware
+from app.models.responses import HealthResponse
 from app.services.storage import db
 
 logger = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": detail})
 
 
-@app.get("/api/health")
+@app.get("/api/health", response_model=HealthResponse)
 async def health_check():
     return {"status": "ok", "version": "0.1.0"}
 

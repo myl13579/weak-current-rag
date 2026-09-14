@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { saveSession } from '../api/auth';
 import { useChatStore } from '../store/chatStore';
-import type { ChatMessage } from '../types';
 import { ChatSocket } from '../ws/client';
 
 /**
@@ -46,10 +45,7 @@ export function useChatStream() {
       onToken: text => useChatStore.getState().appendToLastMessage(text),
       onDone: frame => {
         const store = useChatStore.getState();
-        store.finalizeLastMessage(
-          frame.answer,
-          frame.references as ChatMessage['references'],
-        );
+        store.finalizeLastMessage(frame.answer, frame.references);
         store.setLoading(false);
         persistActiveSession();
       },

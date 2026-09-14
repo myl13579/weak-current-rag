@@ -192,7 +192,9 @@ export const ChatPage: React.FC = () => {
                         // 按文件名分组，取最高分
                         const fileMap = new Map<string, { label: string; score: number }>();
                         for (const ref of msg.references) {
-                          const key = ref.filename || ref.source || ref.id;
+                          // 用文件名或引用 id 作去重键：source 只有 local/web 两种
+                          // 语义值，不能再当唯一键使用（见代码审查 P1-1）
+                          const key = ref.filename || ref.id;
                           const label = ref.filename
                             ? ref.filename.replace(/\.(md|docx|pdf|txt)$/i, '')
                             : ref.source === 'web'

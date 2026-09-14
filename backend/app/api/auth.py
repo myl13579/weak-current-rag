@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.middleware.auth import create_access_token
+from app.models.responses import TokenResponse
 from app.services.behavior_service import behavior_service
 from app.services.user_service import user_service
 
@@ -29,7 +30,7 @@ def client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
-@router.post("/register")
+@router.post("/register", response_model=TokenResponse)
 async def register(req: RegisterRequest, request: Request):
     try:
         user = user_service.create_user(
@@ -43,7 +44,7 @@ async def register(req: RegisterRequest, request: Request):
     return {"token": token, "user": user}
 
 
-@router.post("/login")
+@router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, request: Request):
     user = user_service.authenticate(req.username, req.password)
     if user is None:

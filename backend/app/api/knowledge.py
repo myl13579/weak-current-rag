@@ -7,6 +7,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import text
 
 from app.middleware.auth import require_role, verify_token
+from app.models.responses import (
+    KnowledgeDeleteResponse,
+    KnowledgeListResponse,
+    KnowledgeUploadResponse,
+)
 from app.services.embedding import embedding_service
 from app.services.storage import db, json_field
 from app.services.vector_store import vector_store
@@ -45,7 +50,7 @@ def _sanitize_filename(filename: str | None) -> tuple[str, str]:
     return f"{uuid.uuid4().hex}{ext}", display
 
 
-@router.post("/upload")
+@router.post("/upload", response_model=KnowledgeUploadResponse)
 async def upload_document(
     file: UploadFile = File(...),
     strategy: str = Form("paragraph"),
@@ -109,7 +114,7 @@ async def upload_document(
     }
 
 
-@router.get("/list")
+@router.get("/list", response_model=KnowledgeListResponse)
 async def list_documents(_user: dict = Depends(verify_token)):
     """列出知识库文档（按文件名聚合，需登录）。"""
     filename_expr = json_field("metadata", "filename")
@@ -140,7 +145,7 @@ async def list_documents(_user: dict = Depends(verify_token)):
     }
 
 
-@router.delete("/delete")
+@router.delete("/delete", response_model=KnowledgeDeleteResponse)
 async def delete_document(
     filename: str, _user: dict = Depends(require_role("admin"))
 ):
