@@ -10,7 +10,7 @@ import logging
 
 from sqlalchemy import text
 
-from app.services.storage import db, json_param
+from app.services.storage import db, json_param, to_iso
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ class BehaviorService:
                 "action": row._mapping["action"],
                 "detail": _parse_detail(row._mapping["detail"]),
                 "ip": row._mapping["ip"],
-                "created_at": str(row._mapping["created_at"]),
+                "created_at": to_iso(row._mapping["created_at"]),
             }
             for row in rows
         ]

@@ -839,6 +839,314 @@ def test_p3_9_frontend_dist_freshness() -> None:
 
 
 # ======================================================================
+# 批次 6：入参校验、时间格式、提示词防护、WS 帧分级、标注机制、死代码
+# ======================================================================
+
+
+def test_p2_4_upload_param_validation(client: TestClient) -> None:
+    print("\n--- P2-4 / P1-2 上传入参校验与格式白名单 ---")
+
+    admin = user_service.create_user("admin_upload", "Str0ng-Pass", role="admin")
+    from app.middleware.auth import create_access_token
+
+    auth = _headers(create_access_token({"sub": admin["id"], "role": "admin"}))
+    body = "# 标题\n\n" + "内容。" * 30
+
+    def upload(**form):
+        data = {"strategy": "paragraph"}
+        data.update(form)
+        return client.post(
+            "/api/knowledge/upload",
+            files={"file": ("t.md", body.encode(), "text/markdown")},
+            data={k: str(v) for k, v in data.items()},
+            headers=auth,
+        )
+
+    check(upload(strategy="bogus").status_code == 422, "非法 strategy → 422（原为静默按 token 策略处理并回显）")
+    check(upload(chunk_size=0).status_code == 422, "chunk_size=0 → 422（范围校验）")
+    check(upload(chunk_size=99999).status_code == 422, "chunk_size 超上限 → 422")
+    check(
+        upload(strategy="fixed_token", chunk_size=128, chunk_overlap=128).status_code == 400,
+        "chunk_overlap >= chunk_size → 400（避免零步长切分）",
+    )
+
+    # .doc 已从白名单移除（python-docx 无法解析二进制 .doc）
+    r = client.post(
+        "/api/knowledge/upload",
+        files={"file": ("legacy.doc", b"\xd0\xcf\x11\xe0", "application/msword")},
+        headers=auth,
+    )
+    check(r.status_code == 400, f".doc → 400（原为放行后在解析期失败，实际 {r.status_code}）")
+
+    # 合法上传仍可用
+    r = upload()
+    check(r.status_code == 200, f"合法参数上传 → 200（实际 {r.status_code}）")
+    client.delete("/api/knowledge/delete?filename=t.md", headers=auth)
+
+
+def test_p2_3_timestamp_iso8601(client: TestClient) -> None:
+    print("\n--- P2-3 时间字段统一 ISO 8601 ---")
+
+    from datetime import datetime
+
+    from app.services.storage import to_iso
+
+    user = _register(client, "ivy_time")
+    auth = _headers(user["token"])
+    client.post(
+        "/api/sessions",
+        json={"id": "sess_time_1", "title": "t", "messages": []},
+        headers=auth,
+    )
+    session = client.get("/api/sessions/sess_time_1", headers=auth).json()
+
+    for field in ("created_at", "updated_at"):
+        value = session[field]
+        check(value.endswith("Z"), f"{field} 以 Z 结尾（实际 {value}）")
+        try:
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            parsed = True
+        except ValueError:
+            parsed = False
+        check(parsed, f"{field} 可被严格 ISO 解析（Safari 不再得到 Invalid Date）")
+        check(" " not in value, f"{field} 不再使用空格分隔")
+
+    check(to_iso("2026-09-14 01:02:03") == "2026-09-14T01:02:03Z", "空格分隔的库内时间被正规化")
+    check(to_iso("") == "", "空值返回空串（不抛错）")
+    check(to_iso("not-a-time") == "not-a-time", "无法解析时原样返回（不丢信息）")
+
+
+def test_p2_8_prompt_template_guard(client: TestClient) -> None:
+    print("\n--- P2-8 提示词模板防护 ---")
+
+    admin = user_service.create_user("admin_guard2", "Str0ng-Pass", role="admin")
+    from app.middleware.auth import create_access_token
+
+    auth = _headers(create_access_token({"sub": admin["id"], "role": "admin"}))
+
+    # 未转义花括号会被当作变量名 → 生成链路每次调用都抛错
+    r = client.put(
+        "/api/admin/prompts/answer_generator",
+        json={"content": '请输出 JSON {"a": 1} 格式'},
+        headers=auth,
+    )
+    check(r.status_code == 400, f"未转义花括号 → 400（实际 {r.status_code}）")
+    check("花括号" in r.json().get("detail", "") or "变量" in r.json().get("detail", ""), "错误信息可指导修复")
+
+    r = client.put(
+        "/api/admin/prompts/intent_classifier",
+        json={"content": "只做分类，不要输出 {unknown_var}"},
+        headers=auth,
+    )
+    check(r.status_code == 400, "未支持的模板变量 → 400")
+
+    # 转义写法与合法变量应放行
+    r = client.put(
+        "/api/admin/prompts/answer_generator",
+        json={"content": "你是弱电助手。{role_prompt} 示例：{{literal}}"},
+        headers=auth,
+    )
+    check(r.status_code == 200, f"转义花括号 + 合法变量 → 200（实际 {r.status_code}）")
+
+    # 默认提示词本身必须通过校验
+    from app.core.prompts import DEFAULT_PROMPTS
+
+    for key, content in DEFAULT_PROMPTS.items():
+        r = client.put(f"/api/admin/prompts/{key}", json={"content": content}, headers=auth)
+        check(r.status_code == 200, f"内置默认提示词可通过校验：{key}")
+
+    r = client.put(
+        "/api/admin/prompts/answer_generator",
+        json={"content": "x" * 20001},
+        headers=auth,
+    )
+    check(r.status_code == 422, "超长提示词 → 422（原无上限）")
+
+    # 三个动作均落行为日志（AdminPage 宣称"所有读写操作均会落地到行为日志"）
+    logs = client.get("/api/admin/behavior-logs?limit=200", headers=auth).json()["logs"]
+    actions = {entry["action"] for entry in logs}
+    for action in ("update_prompt", "rollback_prompt", "reset_prompt"):
+        check(action in actions, f"行为日志包含 {action}")
+
+    version = client.get(
+        "/api/admin/prompts/answer_generator/history", headers=auth
+    ).json()["history"][0]["version"]
+    client.post(
+        "/api/admin/prompts/answer_generator/rollback",
+        json={"version": version},
+        headers=auth,
+    )
+    client.post("/api/admin/prompts/answer_generator/reset", headers=auth)
+    logs = client.get("/api/admin/behavior-logs?limit=200", headers=auth).json()["logs"]
+    actions = {entry["action"] for entry in logs}
+    check({"update_prompt", "rollback_prompt", "reset_prompt"} <= actions, "回滚与重置同样有审计记录")
+
+
+def test_p2_9_ws_frame_grading(client: TestClient) -> None:
+    print("\n--- P2-9 WS error / warn 分级 ---")
+
+    user = _register(client, "jack_frames")
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"type": "auth", "token": user["token"]})
+        ws.receive_json()
+
+        ws.send_json({"type": "message", "query": "   "})
+        check(ws.receive_json().get("type") == "warn", "空 query → warn（非致命）")
+
+        ws.send_json({"type": "cancel"})
+        check(ws.receive_json().get("type") == "warn", "无进行中生成时 cancel → warn")
+
+        ws.send_json({"type": "no-such-type"})
+        check(ws.receive_json().get("type") == "warn", "未知帧类型 → warn")
+
+        ws.send_json({"type": "ping", "ts": 7})
+        check(ws.receive_json().get("type") == "pong", "多次 warn 后连接仍可用（不误伤当前会话）")
+
+    # 致命情形仍为 error
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"type": "ping"})
+        check(ws.receive_json().get("type") == "error", "非 auth 首帧 → error（致命，随后关闭）")
+
+
+def test_retriever_tagging() -> None:
+    print("\n--- P2-15 检索来源标注 ---")
+
+    import asyncio
+
+    from app.models.schemas import Document, ToolResult
+    from app.retrievers.tool_retriever import RETRIEVER_KEY, ToolRetriever
+
+    class _StubTool:
+        async def execute(self, query, top_k=5):
+            return ToolResult(
+                success=True,
+                data=[Document(id="d1", content="正文", metadata={}, score=0.9)],
+            )
+
+    retriever = ToolRetriever(tool=_StubTool(), k=3, name="vector")
+    docs = asyncio.run(retriever._aget_relevant_documents("q", run_manager=None))
+    check(len(docs) == 1, "桩工具返回 1 条结果")
+    check(
+        docs[0].metadata.get(RETRIEVER_KEY) == "vector",
+        f"结果标注了检索来源（实际 {docs[0].metadata.get(RETRIEVER_KEY)}）",
+    )
+
+    # 该标注是兜底判定只用向量路分数的依据
+    import inspect
+
+    from app.core import nodes
+
+    source = inspect.getsource(nodes.retrieve_node)
+    check(RETRIEVER_KEY in source, "retrieve_node 依据标注筛选向量路分数")
+    check(
+        "vector_scores" in source,
+        "质量判定不再混入关键词路分数（SQLite 下关键词分恒为 1.0，会抬高均值）",
+    )
+
+
+def test_p2_11_embedding_dimension() -> None:
+    print("\n--- P2-11 embedding 维度校验 ---")
+
+    from app.services.embedding import EmbeddingService
+
+    check(EmbeddingService.EMBEDDING_DIM == 512, "声明的维度与 PG vector(512) 一致")
+    try:
+        EmbeddingService._assert_dimension([[0.0] * 1536])
+        ok = False
+    except ValueError as exc:
+        ok = "1536" in str(exc)
+    check(ok, "维度不匹配时显式报错（原会被 zip 静默截断，产出错误相似度）")
+    EmbeddingService._assert_dimension([[0.0] * 512])
+    check(True, "合法维度不报错")
+
+
+def test_p3_5_message_shape(client: TestClient) -> None:
+    print("\n--- P3-5 会话消息结构约束 ---")
+
+    user = _register(client, "kate_msg")
+    auth = _headers(user["token"])
+
+    r = client.post(
+        "/api/sessions",
+        json={
+            "id": "sess_shape",
+            "title": "t",
+            "messages": [{"role": "system", "content": "越权角色"}],
+        },
+        headers=auth,
+    )
+    check(r.status_code == 422, f"非法 role → 422（原 list[dict] 放行任意结构，实际 {r.status_code}）")
+
+    r = client.post(
+        "/api/sessions",
+        json={"id": "sess_shape", "title": "t", "messages": [{"role": "user"}]},
+        headers=auth,
+    )
+    check(r.status_code == 422, "缺少 content → 422")
+
+    payload = {
+        "role": "assistant",
+        "content": "答案",
+        "id": "m1",
+        "timestamp": "2026-09-14T01:00:00Z",
+        "references": [{"id": "r1", "filename": "a.md"}],
+    }
+    r = client.post(
+        "/api/sessions",
+        json={"id": "sess_shape", "title": "t", "messages": [payload]},
+        headers=auth,
+    )
+    check(r.status_code == 200, f"合法消息 → 200（实际 {r.status_code}）")
+    stored = client.get("/api/sessions/sess_shape", headers=auth).json()["messages"][0]
+    check(
+        stored.get("id") == "m1" and stored.get("timestamp") and stored.get("references"),
+        "前端附加字段（id/timestamp/references）被原样保留（extra=allow）",
+    )
+
+
+def test_p3_14_cors_from_settings() -> None:
+    print("\n--- P3-14 CORS 白名单可配置 ---")
+
+    from app.config.settings import settings
+
+    check(
+        settings.cors_origins == ["http://localhost:5173"],
+        f"默认来源来自配置（实际 {settings.cors_origins}）",
+    )
+    cors = [
+        mw
+        for mw in app.user_middleware
+        if mw.cls.__name__ == "CORSMiddleware"
+    ]
+    check(bool(cors), "已挂载 CORSMiddleware")
+    check(
+        list(cors[0].kwargs.get("allow_origins", [])) == settings.cors_origins,
+        "中间件使用 settings.cors_origins（原为硬编码）",
+    )
+
+
+def test_p3_15_dead_code_removed() -> None:
+    print("\n--- P3-15 死代码清理 ---")
+
+    from app.api.ws import ConnectionManager
+    from app.services.storage import LocalStorage, MinioStorage
+
+    check(
+        not hasattr(ConnectionManager, "online_users"),
+        "移除无调用方的 ConnectionManager.online_users（无对应接口）",
+    )
+    for cls in (LocalStorage, MinioStorage):
+        check(
+            not hasattr(cls, "get_presigned_url"),
+            f"移除无调用方的 {cls.__name__}.get_presigned_url",
+        )
+    check(
+        hasattr(LocalStorage, "get_bytes") and hasattr(MinioStorage, "get_bytes"),
+        "保留头像读取所需的 get_bytes",
+    )
+
+
+# ======================================================================
 # 相邻功能回归：认证 / 资料 / 权限
 # ======================================================================
 
@@ -918,6 +1226,15 @@ def main() -> int:
         test_p2_12_sqlite_migration(client)
         test_p3_12_dependency_declaration()
         test_p3_9_frontend_dist_freshness()
+        test_p2_4_upload_param_validation(client)
+        test_p2_3_timestamp_iso8601(client)
+        test_p2_8_prompt_template_guard(client)
+        test_p2_9_ws_frame_grading(client)
+        test_retriever_tagging()
+        test_p2_11_embedding_dimension()
+        test_p3_5_message_shape(client)
+        test_p3_14_cors_from_settings()
+        test_p3_15_dead_code_removed()
         test_regression_auth_and_profile(client)
         test_regression_admin_guard(client)
 

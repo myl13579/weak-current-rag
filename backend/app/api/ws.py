@@ -3,7 +3,12 @@
 
 协议（详见 docs/ws-protocol.md）：
   客户端 -> 服务端：auth / message / cancel / ping
-  服务端 -> 客户端：auth_ok / token / done / cancelled / error / pong
+  服务端 -> 客户端：auth_ok / token / done / cancelled / error / warn / pong
+
+错误帧分两级（代码审查 P2-9）：`error` 表示本轮/本连接已不可继续（认证失败、
+空闲超时、生成失败）；`warn` 表示单条帧被拒但连接与当前回答不受影响（空 query、
+未知帧类型、限流、上一轮未结束）。原实现统一用 `error`，前端只能一律当作致命
+错误处理，会把已流式输出的正文覆盖成错误文案。
 
 安全与健壮性：
 - 认证走首帧 auth 帧（token 不入 URL，避免访问日志泄漏）；5s 未认证即断开
@@ -49,9 +54,6 @@ class ConnectionManager:
         conns.discard(websocket)
         if not conns:
             self._connections.pop(user_id, None)
-
-    def online_users(self) -> list[str]:
-        return sorted(self._connections)
 
 
 manager = ConnectionManager()
@@ -158,7 +160,7 @@ async def chat_ws(websocket: WebSocket) -> None:
             try:
                 frame = json.loads(raw)
             except json.JSONDecodeError:
-                await send({"type": "error", "message": "非法 JSON 帧"})
+                await send({"type": "warn", "message": "非法 JSON 帧"})
                 continue
 
             ftype = frame.get("type")
@@ -170,35 +172,35 @@ async def chat_ws(websocket: WebSocket) -> None:
                 if current and not current.done():
                     current.cancel()
                 else:
-                    await send({"type": "error", "message": "当前无进行中的生成"})
+                    await send({"type": "warn", "message": "当前无进行中的生成"})
 
             elif ftype == "message":
                 query = str(frame.get("query") or "").strip()
                 if not query:
-                    await send({"type": "error", "message": "query 不能为空"})
+                    await send({"type": "warn", "message": "query 不能为空"})
                     continue
                 if len(query) > MAX_QUERY_CHARS:
                     await send(
                         {
-                            "type": "error",
+                            "type": "warn",
                             "message": f"query 过长（上限 {MAX_QUERY_CHARS} 字符）",
                         }
                     )
                     continue
                 if current and not current.done():
-                    await send({"type": "error", "message": "上一轮生成尚未结束"})
+                    await send({"type": "warn", "message": "上一轮生成尚未结束"})
                     continue
                 # S4 修复：WS 主链路不经过 HTTP 限流中间件，这里显式按用户限流
                 allowed, retry_after = allow_request(f"user:{user_id}")
                 if not allowed:
                     await send(
-                        {"type": "error", "message": f"请求过于频繁，请 {retry_after} 秒后重试"}
+                        {"type": "warn", "message": f"请求过于频繁，请 {retry_after} 秒后重试"}
                     )
                     continue
                 current = asyncio.create_task(_stream_answer(send, frame, user_id))
 
             else:
-                await send({"type": "error", "message": f"未知帧类型: {ftype}"})
+                await send({"type": "warn", "message": f"未知帧类型: {ftype}"})
 
     except WebSocketDisconnect:
         pass

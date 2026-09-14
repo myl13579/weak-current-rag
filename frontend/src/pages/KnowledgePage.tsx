@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Card, Select, Table, Button, message, Tag, Space, Upload, Progress, Alert,
-  Modal, InputNumber, Slider, Typography,
+  Card, Select, Table, Button, message, Tag, Space, Upload, Spin, Alert,
+  Modal, InputNumber, Slider, Typography, Popconfirm,
 } from 'antd';
 import { DeleteOutlined, InboxOutlined, FileTextOutlined, SettingOutlined } from '@ant-design/icons';
 import { uploadDocument, listDocuments, deleteDocument } from '../api/client';
@@ -13,9 +13,10 @@ const { Text } = Typography;
 const strategyOptions = [
   { value: 'chapter', label: '📖 按章节分块（规范、手册）' },
   { value: 'paragraph', label: '📝 按段落分块（说明书、方案）' },
-  { value: 'fixed_token', label: '🔢 固定 Token 分块（混合内容）' },
+  { value: 'fixed_token', label: '🔢 固定长度分块（按字符，混合内容）' },
 ];
 
+// 单位是字符数，不是 token：后端 `_chunk_by_token` 按 len() 切分（代码审查 P1-3）
 const TOKEN_PRESETS = [
   { label: '128', value: 128 },
   { label: '256', value: 256 },
@@ -30,7 +31,6 @@ export const KnowledgePage: React.FC = () => {
   >([]);
   const [strategy, setStrategy] = useState('paragraph');
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadFileName, setUploadFileName] = useState('');
 
   // 权限边界：上传/删除属管理端能力，普通用户仅可查看知识库列表（只读）。
@@ -66,35 +66,30 @@ export const KnowledgePage: React.FC = () => {
 
   const handleTokenOk = () => {
     setShowTokenModal(false);
-    message.info(`Token 分块已配置：每块 ${chunkSize} token，重叠 ${chunkOverlap}`);
+    message.info(
+      `固定长度分块已配置：每块 ${chunkSize} 字符，重叠 ${chunkOverlap} 字符`,
+    );
   };
 
   const handleUpload = async (file: File) => {
     setUploading(true);
-    setUploadProgress(0);
     setUploadFileName(file.name);
 
-    const progressTimer = setInterval(() => {
-      setUploadProgress(prev => Math.min(prev + 15, 85));
-    }, 300);
-
+    // 不用伪造进度条：解析与向量化的耗时取决于文件大小，无法给出真实百分比，
+    // 此前按固定步长模拟进度会误导用户（代码审查 P3-4）。改为不确定态。
     try {
       const result = strategy === 'fixed_token'
         ? await uploadDocument(file, strategy, chunkSize, chunkOverlap)
         : await uploadDocument(file, strategy);
-      clearInterval(progressTimer);
-      setUploadProgress(100);
-      setTimeout(() => {
-        message.success(`✅ 上传成功！${file.name} → ${result.chunks} 个文档块`);
-        loadDocs();
-        setUploading(false);
-        setUploadProgress(0);
-      }, 500);
-    } catch {
-      clearInterval(progressTimer);
-      message.error(`❌ 上传失败：${file.name}`);
+      message.success(`✅ 上传成功！${file.name} → ${result.chunks} 个文档块`);
+      loadDocs();
+    } catch (err) {
+      message.error(
+        `❌ 上传失败：${err instanceof Error ? err.message : file.name}`,
+      );
+    } finally {
       setUploading(false);
-      setUploadProgress(0);
+      setUploadFileName('');
     }
     return false;
   };
@@ -104,8 +99,8 @@ export const KnowledgePage: React.FC = () => {
       await deleteDocument(filename);
       message.success(`已删除: ${filename}`);
       loadDocs();
-    } catch {
-      message.error('删除失败');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败');
     }
   };
 
@@ -144,14 +139,19 @@ export const KnowledgePage: React.FC = () => {
           key: 'action',
           width: 100,
           render: (_: unknown, record: { filename: string }) => (
-            <Button
-              danger
-              size="small"
-              icon={<DeleteOutlined />}
-              onClick={() => handleDelete(record.filename)}
+            // 删除会同时移除分块向量与物理文件且不可恢复，必须二次确认
+            <Popconfirm
+              title="删除此文档？"
+              description="将同时删除其全部知识块与已上传文件，且不可恢复。"
+              okText="删除"
+              okButtonProps={{ danger: true }}
+              cancelText="取消"
+              onConfirm={() => handleDelete(record.filename)}
             >
-              删除
-            </Button>
+              <Button danger size="small" icon={<DeleteOutlined />}>
+                删除
+              </Button>
+            </Popconfirm>
           ),
         }]
       : []),
@@ -216,15 +216,21 @@ export const KnowledgePage: React.FC = () => {
                 >
                   {uploading ? (
                     <div style={{ padding: 20 }}>
-                      <p className="ant-upload-text">正在处理: {uploadFileName}</p>
-                      <Progress percent={uploadProgress} status="active" />
-                      <p className="ant-upload-hint">文档解析 + 向量化中，请稍候...</p>
+                      <Spin />
+                      <p className="ant-upload-text" style={{ marginTop: 12 }}>
+                        正在处理: {uploadFileName}
+                      </p>
+                      <p className="ant-upload-hint">
+                        文档解析 + 向量化中，耗时取决于文件大小，请稍候...
+                      </p>
                     </div>
                   ) : (
                     <>
                       <p className="ant-upload-drag-icon"><InboxOutlined /></p>
                       <p className="ant-upload-text">点击或拖拽文件到此处上传</p>
-                      <p className="ant-upload-hint">支持 PDF、Word、TXT 等格式的弱电技术文档</p>
+                      <p className="ant-upload-hint">
+                        支持 PDF、Word(.docx)、Markdown、TXT（≤20MB）
+                      </p>
                     </>
                   )}
                 </Dragger>
@@ -243,9 +249,9 @@ export const KnowledgePage: React.FC = () => {
         </Space>
       </Card>
 
-      {/* Token 分块配置弹窗 */}
+      {/* 固定长度分块配置（单位：字符） */}
       <Modal
-        title="🔢 固定 Token 分块配置"
+        title="🔢 固定长度分块配置"
         open={showTokenModal}
         onOk={handleTokenOk}
         onCancel={() => setShowTokenModal(false)}
@@ -255,7 +261,7 @@ export const KnowledgePage: React.FC = () => {
       >
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <div>
-            <Text strong>每块 Token 数</Text>
+            <Text strong>每块字符数</Text>
             <Text style={{ float: 'right', color: 'var(--primary)', fontWeight: 600 }}>
               {chunkSize}
             </Text>
@@ -282,7 +288,7 @@ export const KnowledgePage: React.FC = () => {
           </div>
 
           <div>
-            <Text strong>块间重叠 Token 数</Text>
+            <Text strong>块间重叠字符数</Text>
             <Text style={{ float: 'right', color: 'var(--text-secondary)' }}>
               {chunkOverlap}
             </Text>
@@ -301,8 +307,8 @@ export const KnowledgePage: React.FC = () => {
             showIcon
             message={
               <span>
-                当前配置：每块 <b>{chunkSize}</b> token，
-                块间重叠 <b>{chunkOverlap}</b> token。
+                当前配置：每块 <b>{chunkSize}</b> 字符，
+                块间重叠 <b>{chunkOverlap}</b> 字符。
                 较大的块适合长篇连续内容，较小的块适合精确检索。
               </span>
             }

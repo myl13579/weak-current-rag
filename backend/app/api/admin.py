@@ -42,7 +42,8 @@ router = APIRouter(
 
 
 class PromptUpdate(BaseModel):
-    content: str = Field(min_length=1)
+    # 上限防止把超大文本写进提示词表（原实现只有 min_length，无上限）
+    content: str = Field(min_length=1, max_length=20000)
 
 
 class PromptRollback(BaseModel):
@@ -76,12 +77,18 @@ async def list_prompts():
 
 @router.put("/prompts/{key}", response_model=PromptInfo)
 async def update_prompt(
-    key: str, req: PromptUpdate, payload: dict = Depends(_admin)
+    key: str, req: PromptUpdate, request: Request, payload: dict = Depends(_admin)
 ):
     try:
         result = prompt_service.update(key, req.content, str(payload.get("sub") or ""))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    behavior_service.log(
+        str(payload.get("sub") or ""),
+        "update_prompt",
+        {"key": key, "version": (result or {}).get("version")},
+        client_ip(request),
+    )
     return result
 
 
@@ -92,20 +99,38 @@ async def prompt_history(key: str, limit: int = 20):
 
 @router.post("/prompts/{key}/rollback", response_model=PromptInfo)
 async def rollback_prompt(
-    key: str, req: PromptRollback, payload: dict = Depends(_admin)
+    key: str, req: PromptRollback, request: Request, payload: dict = Depends(_admin)
 ):
     try:
-        return prompt_service.rollback(key, req.version, str(payload.get("sub") or ""))
+        result = prompt_service.rollback(
+            key, req.version, str(payload.get("sub") or "")
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    behavior_service.log(
+        str(payload.get("sub") or ""),
+        "rollback_prompt",
+        {"key": key, "from_version": req.version, "version": (result or {}).get("version")},
+        client_ip(request),
+    )
+    return result
 
 
 @router.post("/prompts/{key}/reset", response_model=PromptInfo)
-async def reset_prompt(key: str):
+async def reset_prompt(
+    key: str, request: Request, payload: dict = Depends(_admin)
+):
     try:
-        return prompt_service.reset(key)
+        result = prompt_service.reset(key)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    behavior_service.log(
+        str(payload.get("sub") or ""),
+        "reset_prompt",
+        {"key": key},
+        client_ip(request),
+    )
+    return result
 
 
 # --------------------------- 对话查看与摘要 ---------------------------

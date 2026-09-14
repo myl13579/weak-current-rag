@@ -8,6 +8,7 @@
 """
 import logging
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -16,6 +17,34 @@ from sqlalchemy.orm import sessionmaker
 from app.config.settings import settings
 
 logger = logging.getLogger(__name__)
+
+
+def to_iso(value) -> str:
+    """把数据库时间字段序列化为 ISO 8601（UTC，`Z` 结尾）。
+
+    SQLite 的 `CURRENT_TIMESTAMP` 产出 `2026-09-14 01:00:00`（空格分隔、无时区），
+    浏览器解析不可靠——Safari 直接得到 `Invalid Date`，Chrome 则按本地时区解释。
+    统一输出 `2026-09-14T01:00:00Z`，前端 `new Date()` 在各浏览器行为一致
+    （代码审查 P2-3）。
+
+    前提：库内时间为 UTC。SQLite 的 `CURRENT_TIMESTAMP` 即 UTC；PG 侧 DDL 使用
+    `TIMESTAMP`，若数据库服务器时区非 UTC，需另行调整列类型为 `TIMESTAMPTZ`。
+    """
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    else:
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        try:
+            dt = datetime.fromisoformat(raw.replace(" ", "T"))
+        except ValueError:
+            # 无法解析则原样返回，至少不丢信息
+            return raw
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 # 幂等迁移中可忽略的失败：SQLite 不支持 `ADD COLUMN IF NOT EXISTS`，
 # 列已存在属预期路径
@@ -305,10 +334,6 @@ class LocalStorage:
             return True
         return False
 
-    def get_presigned_url(self, key: str, expires: int = 3600) -> str:
-        """本地模式无签名概念，返回可直接读取的本地路径。"""
-        return str(self._resolve(key))
-
 
 class MinioStorage:
     """MinIO 对象存储（生产可选）。"""
@@ -364,14 +389,6 @@ class MinioStorage:
             return True
         except Exception:  # noqa: BLE001
             return False
-
-    def get_presigned_url(self, key: str, expires: int = 3600) -> str:
-        self._ensure_bucket()
-        return self._get_client().generate_presigned_url(
-            "get_object",
-            Params={"Bucket": settings.minio_bucket, "Key": key},
-            ExpiresIn=expires,
-        )
 
 
 db = DatabaseManager()

@@ -4,6 +4,7 @@
 头像安全（对应审计 8.2）：类型白名单 + 大小上限 + 魔术字节校验，
 存储走对象存储，数据库只保存对象 key。
 """
+import os
 import uuid
 
 from fastapi import (
@@ -101,7 +102,6 @@ async def upload_avatar(
     user_id = str(payload["sub"])
     key = f"avatars/{user_id}/{uuid.uuid4().hex}.{ext}"
     tmp_path = f"uploads/{uuid.uuid4().hex}_avatar.{ext}"
-    import os
 
     os.makedirs("uploads", exist_ok=True)
     with open(tmp_path, "wb") as fh:

@@ -58,7 +58,7 @@ Authorization: Bearer <token>
 
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
-| POST | `/api/knowledge/upload` | admin | 上传文档（pdf/docx/doc/txt/md，≤20MB） |
+| POST | `/api/knowledge/upload` | admin | 上传文档（pdf/docx/txt/md，≤20MB） |
 | GET | `/api/knowledge/list` | 登录 | 文档列表（按文件名聚合） |
 | DELETE | `/api/knowledge/delete?filename=` | admin | 删除文档 + 向量 + 物理文件 |
 
@@ -154,6 +154,10 @@ Content-Type: multipart/form-data
 file=规范.pdf & strategy=paragraph & chunk_size=1024 & chunk_overlap=128
 ```
 
+- `strategy` 仅接受 `chapter` / `paragraph` / `fixed_token`（非法值返回 422）。
+- `chunk_size` / `chunk_overlap` 单位是**字符**（`64 ≤ chunk_size ≤ 4096`、
+  `0 ≤ chunk_overlap ≤ 1024`，且重叠必须小于块大小）。
+
 ```json
 200 OK
 {
@@ -169,8 +173,7 @@ file=规范.pdf & strategy=paragraph & chunk_size=1024 & chunk_overlap=128
 > `replaced_chunks` / `files_cleaned` 描述本次上传替换掉的旧版本：**替换范围是
 > 「同一上传者 + 同名文件」**，不同用户上传同名文档互不影响（原实现按文件名
 > 全局删除会互相顶掉）。`files_cleaned` 为随之清理的旧物理文件数量。
-> 注意 `chunk_size` / `chunk_overlap` 的单位是**字符**，界面上标注为 "Token" 属历史遗留
-> 措辞（见代码审查 P1-3，尚未统一）。
+> `chunk_size` / `chunk_overlap` 的单位是**字符**而非 token（前端界面与 README 已同步措辞）。
 
 ### 更新提示词
 
@@ -201,11 +204,12 @@ Authorization: Bearer <token>
 
 | 状态码 | 含义 |
 |--------|------|
-| 400 | 参数校验失败 / 非法文件类型 / 弱密码 / 重复用户名 |
+| 400 | 业务校验失败（非法文件类型、弱密码、重复用户名、块重叠 ≥ 块大小、提示词模板非法等） |
 | 401 | 未认证 / token 无效或过期 |
 | 403 | 权限不足（如普通用户访问 admin 接口） |
-| 404 | 资源不存在（会话、文档、用户、提示词 key） |
+| 404 | 资源不存在（会话、文档、用户、提示词 key、头像未设置） |
 | 409 | 会话 id 已被他人占用（`POST /api/sessions`） |
+| 422 | **请求结构校验失败**（FastAPI/Pydantic：缺少必填字段、类型不符、超出长度/范围、枚举值非法，如 `strategy` 非 `chapter/paragraph/fixed_token`） |
 | 429 | 触发限流（20 次/分钟，`Retry-After` 头给出等待秒数） |
 | 500 | 服务器内部错误（生产环境不泄露内部细节） |
 | 502 | 上游 LLM 调用失败（摘要接口） |

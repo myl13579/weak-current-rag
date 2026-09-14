@@ -10,7 +10,43 @@ SQLite 与 PostgreSQL 的单次主键查询开销可忽略。
 from sqlalchemy import text
 
 from app.core.prompts import DEFAULT_PROMPTS
-from app.services.storage import db
+from app.services.storage import db, to_iso
+
+# 各提示词允许出现的模板变量。
+#
+# 保存的提示词会被 `ChatPromptTemplate` 当作 f-string 模板解析，未转义的
+# `{` / `}` 会被当成变量名：一旦写入，生成链路每次调用都抛错、**全站问答失效**，
+# 而回滚这一步只有管理员能操作（代码审查 P2-8）。因此保存前先按白名单校验。
+_PROMPT_VARIABLES: dict[str, set[str]] = {
+    "intent_classifier": set(),
+    "answer_generator": {"role_prompt"},
+    "summarizer": set(),
+}
+
+
+def _validate_template(key: str, content: str) -> None:
+    """校验提示词可作为模板安全渲染，不合法则抛 ValueError。"""
+    from langchain_core.prompts import ChatPromptTemplate
+
+    try:
+        template = ChatPromptTemplate.from_messages([("system", content)])
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(
+            f"提示词包含无法解析的模板语法（{type(exc).__name__}）："
+            "如需字面量花括号，请写成 {{ 与 }}"
+        ) from exc
+
+    allowed = _PROMPT_VARIABLES.get(key)
+    if allowed is None:
+        return  # 未知 key（历史自定义）不受变量白名单约束
+
+    unexpected = set(template.input_variables) - allowed
+    if unexpected:
+        scope = f"仅允许 {'、'.join(sorted(allowed))}" if allowed else "本提示词不应包含变量"
+        raise ValueError(
+            f"提示词包含未支持的模板变量：{'、'.join(sorted(unexpected))}（{scope}）；"
+            "如需字面量花括号，请写成 {{ 与 }}"
+        )
 
 
 class PromptService:
@@ -70,7 +106,7 @@ class PromptService:
             "default_content": default,
             "version": m["version"],
             "updated_by": m["updated_by"],
-            "updated_at": str(m["updated_at"]),
+            "updated_at": to_iso(m["updated_at"]),
             "is_overridden": True,
         }
 
@@ -112,7 +148,7 @@ class PromptService:
                         "default_content": default_content,
                         "version": override["version"],
                         "updated_by": override["updated_by"],
-                        "updated_at": str(override["updated_at"]),
+                        "updated_at": to_iso(override["updated_at"]),
                         "is_overridden": True,
                     }
                 )
@@ -126,7 +162,7 @@ class PromptService:
                     "default_content": None,
                     "version": override["version"],
                     "updated_by": override["updated_by"],
-                    "updated_at": str(override["updated_at"]),
+                    "updated_at": to_iso(override["updated_at"]),
                     "is_overridden": True,
                 }
             )
@@ -142,6 +178,7 @@ class PromptService:
         """
         if not content or not content.strip():
             raise ValueError("提示词内容不能为空")
+        _validate_template(key, content)
 
         session = db.get_session()
         try:
@@ -211,7 +248,7 @@ class PromptService:
                 "version": r._mapping["version"],
                 "content": r._mapping["content"],
                 "updated_by": r._mapping["updated_by"],
-                "created_at": str(r._mapping["created_at"]),
+                "created_at": to_iso(r._mapping["created_at"]),
             }
             for r in rows
         ]

@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     debug: bool = False
     environment: str = "development"  # development | production
 
+    # CORS 允许的前端来源。默认值对应本地 Vite dev server；
+    # 前后端分域名部署时必须通过环境变量覆盖（原实现硬编码在 main.py，P3-14）
+    cors_origins: list[str] = ["http://localhost:5173"]
+
     # 数据库后端：sqlite（零依赖默认）| postgres
     db_backend: str = "sqlite"
     sqlite_path: str = "./data/rag.db"
@@ -71,6 +75,8 @@ class Settings(BaseSettings):
     # 入参上限（S8）：防止超长输入放大 LLM 成本与存储占用
     max_query_chars: int = 2000
     max_session_messages: int = 400
+    # 单条会话消息的字符上限（会话保存时逐条校验）
+    max_message_chars: int = 50000
 
     # 对话记忆（F20）：LangGraph checkpointer 的 SQLite 持久化路径
     checkpoint_db_path: str = "./data/checkpoints.db"

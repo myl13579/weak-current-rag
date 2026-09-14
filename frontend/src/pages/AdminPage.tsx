@@ -388,6 +388,9 @@ const UsersTab: React.FC = () => {
 const BehaviorTab: React.FC = () => {
   const [items, setItems] = useState<BehaviorLog[]>([]);
   const [loading, setLoading] = useState(false);
+  // 输入值与生效值分离：原先每敲一个字符就重新拉取整表，
+  // 输入 10 位 user_id 会触发 10 次查询（代码审查 P2-14）
+  const [userIdInput, setUserIdInput] = useState<string>('');
   const [userIdFilter, setUserIdFilter] = useState<string>('');
   const [limit, setLimit] = useState<number>(100);
 
@@ -443,9 +446,11 @@ const BehaviorTab: React.FC = () => {
     <>
       <Space style={{ marginBottom: 12 }} wrap>
         <Input
-          placeholder="按用户 ID 过滤"
-          value={userIdFilter}
-          onChange={e => setUserIdFilter(e.target.value)}
+          placeholder="按用户 ID 过滤（回车生效）"
+          value={userIdInput}
+          onChange={e => setUserIdInput(e.target.value)}
+          onPressEnter={() => setUserIdFilter(userIdInput.trim())}
+          onBlur={() => setUserIdFilter(userIdInput.trim())}
           allowClear
           style={{ width: 240 }}
         />
@@ -480,6 +485,8 @@ const BehaviorTab: React.FC = () => {
 const ConversationsTab: React.FC = () => {
   const [items, setItems] = useState<AdminConversationSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  // 同 BehaviorTab：输入值与生效值分离，避免逐字符拉取（P2-14）
+  const [userIdInput, setUserIdInput] = useState<string>('');
   const [userIdFilter, setUserIdFilter] = useState<string>('');
   const [detail, setDetail] = useState<{
     session: AdminConversationDetail;
@@ -550,9 +557,11 @@ const ConversationsTab: React.FC = () => {
     <>
       <Space style={{ marginBottom: 12 }} wrap>
         <Input
-          placeholder="按用户 ID 过滤"
-          value={userIdFilter}
-          onChange={e => setUserIdFilter(e.target.value)}
+          placeholder="按用户 ID 过滤（回车生效）"
+          value={userIdInput}
+          onChange={e => setUserIdInput(e.target.value)}
+          onPressEnter={() => setUserIdFilter(userIdInput.trim())}
+          onBlur={() => setUserIdFilter(userIdInput.trim())}
           allowClear
           style={{ width: 240 }}
         />

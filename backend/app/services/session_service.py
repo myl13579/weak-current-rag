@@ -15,7 +15,7 @@ import json
 
 from sqlalchemy import text
 
-from app.services.storage import db, json_param
+from app.services.storage import db, json_param, to_iso
 
 
 def _parse_messages(value) -> list:
@@ -123,8 +123,8 @@ class SessionService:
                 "title": row._mapping["title"],
                 "session_type": row._mapping["session_type"],
                 "message_count": len(_parse_messages(row._mapping["messages"])),
-                "created_at": str(row._mapping["created_at"]),
-                "updated_at": str(row._mapping["updated_at"]),
+                "created_at": to_iso(row._mapping["created_at"]),
+                "updated_at": to_iso(row._mapping["updated_at"]),
             }
             for row in rows
         ]
@@ -155,8 +155,8 @@ class SessionService:
             "title": m["title"],
             "messages": _parse_messages(m["messages"]),
             "session_type": m["session_type"],
-            "created_at": str(m["created_at"]),
-            "updated_at": str(m["updated_at"]),
+            "created_at": to_iso(m["created_at"]),
+            "updated_at": to_iso(m["updated_at"]),
         }
 
     def delete(
@@ -208,8 +208,8 @@ class SessionService:
                 "title": r._mapping["title"],
                 "session_type": r._mapping["session_type"],
                 "message_count": len(_parse_messages(r._mapping["messages"])),
-                "created_at": str(r._mapping["created_at"]),
-                "updated_at": str(r._mapping["updated_at"]),
+                "created_at": to_iso(r._mapping["created_at"]),
+                "updated_at": to_iso(r._mapping["updated_at"]),
             }
             for r in rows
         ]
@@ -243,8 +243,8 @@ class SessionService:
             "session_type": m["session_type"],
             "message_count": len(messages),
             "messages": messages,
-            "created_at": str(m["created_at"]),
-            "updated_at": str(m["updated_at"]),
+            "created_at": to_iso(m["created_at"]),
+            "updated_at": to_iso(m["updated_at"]),
         }
 
 

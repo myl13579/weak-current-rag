@@ -52,16 +52,23 @@ def main() -> int:
             "ping → pong 且 ts 回显",
         )
 
+        # P2-9：非致命情形用 warn（连接与当前回答不受影响），
+        # 致命情形（认证失败）才用 error
         ws.send_json({"type": "message", "query": "   "})
-        ok &= check(ws.receive_json().get("type") == "error", "空 query → error")
+        ok &= check(ws.receive_json().get("type") == "warn", "空 query → warn（非致命）")
 
         ws.send_json({"type": "cancel"})
         ok &= check(
-            ws.receive_json().get("type") == "error", "无进行中生成时 cancel → error"
+            ws.receive_json().get("type") == "warn",
+            "无进行中生成时 cancel → warn（非致命）",
         )
 
         ws.send_json({"type": "unknown-frame"})
-        ok &= check(ws.receive_json().get("type") == "error", "未知帧类型 → error")
+        ok &= check(ws.receive_json().get("type") == "warn", "未知帧类型 → warn（非致命）")
+
+        # 连接仍可用：非致命帧不得影响后续通信
+        ws.send_json({"type": "ping", "ts": 1})
+        ok &= check(ws.receive_json().get("type") == "pong", "多次 warn 后连接仍可用")
 
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1

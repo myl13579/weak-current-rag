@@ -3,8 +3,10 @@
 
 全部按 user_id 做所有权隔离（IDOR 防护）。
 """
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.auth import client_ip
 from app.config.settings import settings
@@ -22,14 +24,28 @@ from app.services.session_service import session_service
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 
+class MessageItem(BaseModel):
+    """会话消息出/入参结构。
+
+    只强校验 role / content 两个真正被服务端依赖的字段；前端附加的 id /
+    timestamp / references 通过 `extra="allow"` 原样保留 —— 它们会在「历史记录 →
+    继续」时被前端回读使用，丢弃会导致恢复出的会话丢失引用与时间（P3-5）。
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=settings.max_message_chars)
+
+
 class SessionSaveRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     title: str = Field(default="新对话", max_length=255)
-    messages: list[dict] = Field(default_factory=list)
+    messages: list[MessageItem] = Field(default_factory=list)
 
     @field_validator("messages")
     @classmethod
-    def _limit_messages(cls, value: list[dict]) -> list[dict]:
+    def _limit_messages(cls, value: list[MessageItem]) -> list[MessageItem]:
         """L14：前端每轮会把整包消息上报，长会话可达数 MB，需设上限。"""
         if len(value) > settings.max_session_messages:
             raise ValueError(
@@ -55,7 +71,8 @@ async def save_session(req: SessionSaveRequest, payload: dict = Depends(verify_t
             req.id,
             str(payload["sub"]),
             req.title,
-            req.messages,
+            # 经模型校验后回写为普通 dict（extra="allow" 会保留前端附加字段）
+            [m.model_dump() for m in req.messages],
             role=str(payload.get("role") or "user"),
         )
     except ValueError as exc:

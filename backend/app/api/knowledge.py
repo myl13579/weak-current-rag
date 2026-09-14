@@ -2,6 +2,7 @@
 import os
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import text
@@ -13,18 +14,25 @@ from app.models.responses import (
     KnowledgeUploadResponse,
 )
 from app.services.embedding import embedding_service
-from app.services.storage import db, json_field
+from app.services.storage import db, json_field, to_iso
 from app.services.vector_store import vector_store
 from app.tools.doc_parser import DocParserTool
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 parser = DocParserTool()
 
-# H2 修复：允许上传的扩展名白名单（与 doc_parser 支持的格式对齐）
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md"}
+# H2 修复：允许上传的扩展名白名单（与 doc_parser 支持的格式对齐）。
+# 不含 .doc：python-docx 无法读取 Word 97-2003 的二进制 .doc（OLE 复合文档），
+# 列入白名单会让用户拿到「解析失败」却不知原因（代码审查 P1-2）。
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
 _UPLOAD_DIR = Path("uploads")
 # M4 修复：单文件大小上限，防止超大文件拖垮解析/向量化（DoS）
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+# 读取分片大小：按块累计长度并在超限时立即中断，避免把超大文件整个读进内存
+_READ_CHUNK_BYTES = 1024 * 1024
+
+# 分块策略合法值（原先为裸字符串，非法值会被静默当作 token 策略并原样回显）
+ChunkStrategy = Literal["chapter", "paragraph", "fixed_token"]
 
 
 def _sanitize_filename(filename: str | None) -> tuple[str, str]:
@@ -76,20 +84,32 @@ def _cleanup_upload_files(paths: list[str]) -> int:
 @router.post("/upload", response_model=KnowledgeUploadResponse)
 async def upload_document(
     file: UploadFile = File(...),
-    strategy: str = Form("paragraph"),
-    chunk_size: int = Form(1024),
-    chunk_overlap: int = Form(128),
+    strategy: ChunkStrategy = Form("paragraph"),
+    # 单位是「字符」而非 token（见代码审查 P1-3）；范围校验防止 0/负数导致
+    # 切块异常或死循环
+    chunk_size: int = Form(1024, ge=64, le=4096),
+    chunk_overlap: int = Form(128, ge=0, le=1024),
     _user: dict = Depends(require_role("admin")),
 ):
     """上传文档并自动解析索引（需 admin 权限）。"""
+    if chunk_overlap >= chunk_size:
+        raise HTTPException(status_code=400, detail="块间重叠必须小于块大小")
+
     safe_name, display_name = _sanitize_filename(file.filename)
 
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"文件大小超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限",
-        )
+    # 分片读取并在超限时立即中断：原实现先整包读入再判上限，超大文件仍需
+    # 完整落内存（代码审查 P2-4）
+    content = bytearray()
+    while True:
+        piece = await file.read(_READ_CHUNK_BYTES)
+        if not piece:
+            break
+        content.extend(piece)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"文件大小超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限",
+            )
 
     os.makedirs(_UPLOAD_DIR, exist_ok=True)
     file_path = str(_UPLOAD_DIR / safe_name)
@@ -168,7 +188,7 @@ async def list_documents(_user: dict = Depends(verify_token)):
             {
                 "filename": row._mapping["filename"],
                 "chunks": row._mapping["chunks"],
-                "updated_at": str(row._mapping["updated_at"]),
+                "updated_at": to_iso(row._mapping["updated_at"]),
             }
             for row in rows
         ]

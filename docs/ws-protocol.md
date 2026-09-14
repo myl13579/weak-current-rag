@@ -30,10 +30,14 @@
 |------|------|------|
 | `auth_ok` | `user`, `role` | 认证通过 |
 | `token` | `data` | 流式增量文本 |
-| `done` | `answer`, `references`, `from_web`, `needs_clarification` | 一轮结束的完整结果 |
+| `done` | `answer`, `references`, `intent`, `from_web`, `needs_clarification` | 一轮结束的完整结果（与 `/api/chat/ask` 的 `ChatAnswerResponse` 同构） |
 | `cancelled` | — | 生成已被取消 |
 | `pong` | `ts` | 心跳响应 |
-| `error` | `message` | 错误提示（不返回堆栈，避免信息泄露） |
+| `error` | `message` | **致命**：本轮或本连接不可继续（认证失败、空闲超时、生成失败）。客户端应终止当前回合 |
+| `warn` | `message` | **非致命**：单条帧被拒，连接与当前回答不受影响（空 query、未知帧类型、限流、上一轮未结束、非法 JSON 帧）。客户端只提示，**不得改写已流式输出的内容** |
+
+> `error` / `warn` 的区分见代码审查 P2-9：原实现统一用 `error`，客户端只能一律
+> 当致命错误处理，会把已输出的正文覆盖成错误文案。
 
 ## 3. 时序
 
@@ -101,7 +105,14 @@ cd backend && python scripts/verify_ws.py
 
 > 真实流式（`message` → `token` → `done`）需 `DEEPSEEK_API_KEY` 与数据库，属端到端验证范围。
 
-## 8. 待接入（后续里程碑）
+## 8. 已接入 / 待接入
 
-- 前端 UI 的「停止生成」按钮（`useChatStream().cancel` 已就绪，UI 未接线）
-- `session_id` 幂等键目前仅透传，M5 接入会话持久化后用于去重
+已接入：
+- 前端「停止生成」按钮：生成中发送按钮切换为「停止」，发送 `cancel` 帧
+  （`useChatStream().cancel` → `ChatSocket.cancel`）。
+- 登录态失效自动登出：服务端以 `4401` 关闭时，客户端停止重连并清理凭据回到登录页
+  （见 `frontend/src/ws/client.ts` 与 `api/http.ts`）。
+
+待接入：
+- `session_id` 目前同时用作 checkpointer 的 `thread_id`（多轮记忆）与会话持久化主键；
+  若后续需要「同一会话多端并发写入」的幂等去重，需另加幂等键。

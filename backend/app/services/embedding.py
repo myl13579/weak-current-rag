@@ -45,12 +45,33 @@ class EmbeddingService:
         return [emb.tolist() for emb in embeddings]
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """批量文本向量化（异步接口）"""
+        """批量文本向量化（异步接口）。
+
+        出口统一校验维度：PostgreSQL 侧 `documents.embedding` 固定为
+        `vector(512)`，而 `EMBEDDING_PROVIDER=openai` 的模型是 1536 维；
+        SQLite 侧则会在 `_cosine` 里被 `zip` 静默截断、产出错误的相似度。
+        在此显式失败，比让问题延后到检索阶段好定位（代码审查 P2-11）。
+        """
         if self.provider == "local":
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(None, self._embed_texts_sync, texts)
+            # 协程内必须用 get_running_loop；get_event_loop 在无运行循环时
+            # 会创建新循环，属已弃用行为
+            loop = asyncio.get_running_loop()
+            vectors = await loop.run_in_executor(None, self._embed_texts_sync, texts)
         else:
-            return await self._embed_openai(texts)
+            vectors = await self._embed_openai(texts)
+
+        self._assert_dimension(vectors)
+        return vectors
+
+    @classmethod
+    def _assert_dimension(cls, vectors: list[list[float]]) -> None:
+        for vector in vectors:
+            if len(vector) != cls.EMBEDDING_DIM:
+                raise ValueError(
+                    f"embedding 维度不匹配：期望 {cls.EMBEDDING_DIM}，实际 {len(vector)}。"
+                    "PostgreSQL 的 documents.embedding 固定为 vector(512)，"
+                    "切换 EMBEDDING_PROVIDER 需同步调整列定义"
+                )
 
     async def embed_text(self, text: str) -> list[float]:
         result = await self.embed_texts([text])

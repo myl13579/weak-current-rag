@@ -270,6 +270,37 @@ async function testP1_6_ws_4401(): Promise<void> {
   socket3.close();
 }
 
+/** P2-9 warn 帧只提示，不得触发致命错误分支 */
+async function testP2_9_warn_frame(): Promise<void> {
+  console.log('\n--- P2-9 warn 帧不应被当作致命错误 ---');
+
+  const { ChatSocket } = await import('../src/ws/client');
+  const g = globalThis as Record<string, unknown>;
+  installWindowShim('/');
+  installStorageShim('valid-token');
+  g.WebSocket = FakeWebSocket;
+  FakeWebSocket.reset();
+
+  const errors: string[] = [];
+  const warns: string[] = [];
+  const socket = new ChatSocket({
+    onError: m => errors.push(m),
+    onWarn: m => warns.push(m),
+  });
+  socket.connect();
+  const ws = FakeWebSocket.last();
+  ws.onopen?.();
+
+  ws.onmessage?.({ data: JSON.stringify({ type: 'warn', message: '请求过于频繁' }) });
+  check(warns.length === 1, 'warn 帧走 onWarn');
+  check(errors.length === 0, 'warn 帧不触发 onError（原实现会覆盖已输出的正文）');
+
+  ws.onmessage?.({ data: JSON.stringify({ type: 'error', message: '生成失败' }) });
+  check(errors.length === 1, 'error 帧仍走 onError');
+
+  socket.close();
+}
+
 /** 回归：登出必须同时清理 token 与本地用户信息，避免半登录态残留 */
 /** P0-4 头像前端：带鉴权拉取 Blob，未设置头像时回退默认头像 */
 async function testP0_4_avatar_client(): Promise<void> {
@@ -506,6 +537,7 @@ async function main(): Promise<void> {
   await testP0_3_session_api_errors();
   await testP1_6_http_401();
   await testP1_6_ws_4401();
+  await testP2_9_warn_frame();
   await testP0_4_avatar_client();
   await testP1_4_logout_clears_session();
   await testRegressionAuthApi();

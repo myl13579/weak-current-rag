@@ -9,13 +9,13 @@
 import uuid
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
-from app.middleware.auth import hash_password, verify_password
-from app.services.storage import db
+from app.middleware.auth import VALID_ROLES, hash_password, verify_password
+from app.services.storage import db, to_iso
 
 USERNAME_MIN_LEN = 3
 PASSWORD_MIN_LEN = 8
-VALID_ROLES = ("admin", "user")
 
 _dummy_hash: str | None = None
 
@@ -53,20 +53,26 @@ class UserService:
             if exists:
                 raise ValueError("用户名已存在")
 
-            session.execute(
-                text("""
-                    INSERT INTO users (id, username, password_hash, role, nickname)
-                    VALUES (:id, :username, :ph, :role, :nickname)
-                """),
-                {
-                    "id": user_id,
-                    "username": username,
-                    "ph": hash_password(password),
-                    "role": role,
-                    "nickname": nickname or username,
-                },
-            )
-            session.commit()
+            try:
+                session.execute(
+                    text("""
+                        INSERT INTO users (id, username, password_hash, role, nickname)
+                        VALUES (:id, :username, :ph, :role, :nickname)
+                    """),
+                    {
+                        "id": user_id,
+                        "username": username,
+                        "ph": hash_password(password),
+                        "role": role,
+                        "nickname": nickname or username,
+                    },
+                )
+                session.commit()
+            except IntegrityError as exc:
+                # 上面的存在性检查与 INSERT 之间存在竞态：并发同名注册会由
+                # UNIQUE 约束拦下。原实现未捕获，最终以 500 返回给用户（P2-7）
+                session.rollback()
+                raise ValueError("用户名已存在") from exc
         finally:
             session.close()
 
@@ -169,7 +175,7 @@ class UserService:
                 "username": r._mapping["username"],
                 "role": r._mapping["role"],
                 "nickname": r._mapping["nickname"],
-                "created_at": str(r._mapping["created_at"]),
+                "created_at": to_iso(r._mapping["created_at"]),
                 "session_count": r._mapping["session_count"],
             }
             for r in rows

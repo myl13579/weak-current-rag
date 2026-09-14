@@ -40,7 +40,8 @@ def build_hybrid_retriever(
     names = _resolve_strategies(strategies)
 
     retrievers = [
-        ToolRetriever(tool=_TOOL_FACTORIES[name](), k=candidate_k) for name in names
+        ToolRetriever(tool=_TOOL_FACTORIES[name](), k=candidate_k, name=name)
+        for name in names
     ]
 
     if len(retrievers) == 1:

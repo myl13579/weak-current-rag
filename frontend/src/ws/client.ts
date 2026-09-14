@@ -32,7 +32,10 @@ export type ServerFrame =
   | DoneFrame
   | { type: 'cancelled' }
   | { type: 'pong'; ts?: number }
-  | { type: 'error'; message: string };
+  /** 致命：本轮/本连接不可继续（认证失败、空闲超时、生成失败） */
+  | { type: 'error'; message: string }
+  /** 非致命：单条帧被拒，连接与当前回答不受影响（空 query、限流等） */
+  | { type: 'warn'; message: string };
 
 export interface ChatSocketHandlers {
   onAuthOk?: (frame: AuthOkFrame) => void;
@@ -40,6 +43,8 @@ export interface ChatSocketHandlers {
   onDone?: (frame: DoneFrame) => void;
   onCancelled?: () => void;
   onError?: (message: string) => void;
+  /** 非致命提示：调用方应只做提示，不要改动消息体 */
+  onWarn?: (message: string) => void;
   /** 登录态失效（无 token / 服务端 4401）：上层应清理凭据并回到登录页 */
   onUnauthorized?: () => void;
   onOpen?: () => void;
@@ -109,6 +114,9 @@ export class ChatSocket {
           break;
         case 'error':
           this.handlers.onError?.(frame.message);
+          break;
+        case 'warn':
+          this.handlers.onWarn?.(frame.message);
           break;
         case 'pong':
           break;

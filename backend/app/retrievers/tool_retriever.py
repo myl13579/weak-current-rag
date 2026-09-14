@@ -20,6 +20,8 @@ from app.models.schemas import Document
 _ID_KEY = "id"
 _SCORE_KEY = "score"
 _DOC_TYPE_KEY = "doc_type"
+# 标注结果来自哪条检索路径：融合后仍需区分，才能只按可比的分数做质量判定
+RETRIEVER_KEY = "retriever"
 
 
 def to_lc_document(doc: Document) -> LCDocument:
@@ -56,6 +58,8 @@ class ToolRetriever(BaseRetriever):
     # 用 Any 承载工具实例：BaseTool 是 ABC，非 pydantic 模型
     tool: Any = None
     k: int = 5
+    # 策略名（vector / keyword），用于在融合结果上标注来源
+    name: str = ""
 
     def _get_relevant_documents(
         self, query: str, *, run_manager: CallbackManagerForRetrieverRun
@@ -74,4 +78,9 @@ class ToolRetriever(BaseRetriever):
         result = await self.tool.execute(query, top_k=self.k)
         if not result.success:
             return []
-        return [to_lc_document(d) for d in result.data]
+        docs = []
+        for item in result.data:
+            lc_doc = to_lc_document(item)
+            lc_doc.metadata[RETRIEVER_KEY] = self.name
+            docs.append(lc_doc)
+        return docs

@@ -26,7 +26,7 @@ from app.core.retriever_agent import RetrieverAgent
 from app.core.state import GraphState
 from app.models.schemas import Document, IntentResult
 from app.retrievers.hybrid_retriever import build_hybrid_retriever
-from app.retrievers.tool_retriever import from_lc_document
+from app.retrievers.tool_retriever import RETRIEVER_KEY, from_lc_document
 from app.services.llm_factory import get_chat_model, is_llm_configured
 from app.services.prompt_service import prompt_service
 
@@ -139,7 +139,14 @@ async def retrieve_node(state: GraphState) -> dict:
     if not docs:
         return {"docs": [], "needs_web": True, "web_docs": []}
 
-    avg_score = sum(d.score for d in docs) / len(docs)
+    # 质量判定只用向量路的分数：融合后的 docs 来自不同检索器，分值量纲不可比。
+    # 关键词路在 SQLite 下恒为 1.0（KeywordSearchTool._SQLITE_MATCH_SCORE），
+    # 混入均值会系统性抬高分数、使本应触发的联网兜底被静默跳过（代码审查 P2-15）。
+    vector_scores = [
+        d.score for d in docs if d.metadata.get(RETRIEVER_KEY) == "vector"
+    ]
+    score_pool = vector_scores or [d.score for d in docs]
+    avg_score = sum(score_pool) / len(score_pool)
     needs_web = decision.needs_web_search or avg_score < settings.drop_threshold
     return {"docs": docs, "needs_web": needs_web, "web_docs": []}
 
@@ -243,7 +250,9 @@ async def generate_node(state: GraphState):
     messages = state.get("messages", [])
     history = _format_history(messages[:-1] if len(messages) > 1 else [])
 
-    # 优雅降级：LLM 不可用时返回可读提示，而不是抛 500 给前端
+    # 防御性分支：正常路径下不可达 —— LLM 未配置/调用失败时 `classify_node` 已
+    # 写入 `llm_error` 且置信度为 0，条件边必然走 clarify 出口。保留是为了在
+    # 「运行期配置被改写」这类极端情况下仍返回可读提示而不是空回答（P3-1）。
     if not is_llm_configured():
         fallback = (
             "⚠️ 未配置 LLM API Key，无法生成回答。"

@@ -41,7 +41,9 @@ class DocParserTool(BaseTool):
             import fitz
             doc = fitz.open(file_path)
             return "\n\n".join(page.get_text() for page in doc)
-        elif ext in (".docx", ".doc"):
+        elif ext == ".docx":
+            # 不含 .doc：python-docx 读不了 Word 97-2003 的二进制格式，
+            # 该扩展名已从上传白名单移除（代码审查 P1-2）
             from docx import Document as DocxDocument
             docx = DocxDocument(file_path)
             return "\n\n".join(p.text for p in docx.paragraphs if p.text.strip())

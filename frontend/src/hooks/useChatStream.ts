@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { message } from 'antd';
 import { saveSession } from '../api/auth';
 import { handleUnauthorized } from '../api/http';
 import { useChatStore } from '../store/chatStore';
@@ -51,6 +52,11 @@ export function useChatStream() {
         persistActiveSession();
       },
       onCancelled: () => useChatStore.getState().setLoading(false),
+      onWarn: warnText => {
+        // 非致命提示（空 query / 限流 / 上一轮未结束）：只提示，不动消息体。
+        // 原实现把这些也归入 error 分支，会把已流式输出的正文覆盖成错误文案。
+        message.warning(warnText);
+      },
       onUnauthorized: () => {
         // 登录态已失效：停止loading 并清理凭据回到登录页，避免用户停留在
         // 持续报错/反复重连的页面（代码审查 P1-6）
