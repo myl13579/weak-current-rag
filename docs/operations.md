@@ -66,6 +66,7 @@ LANGSMITH_PROJECT=weak-current-rag
 | 请求被 429 | 触发限流（20 次/分钟），等 `Retry-After` 秒后重试 |
 | Embedding 报 NoSuchFile | 见部署手册 5.1，已内置符号链接修复 |
 | 多轮记忆失效 | 检查 `backend/data/checkpoints.db` 是否可写 |
+| 管理员被降级/改密后仍能用旧令牌 | 已默认修复：特权接口回查 DB（`VERIFY_ROLE_AGAINST_DB`，默认 `true`）。若为签发「不存在的 sub」的联调令牌而设为 `false`，则此保护关闭 |
 
 ## 4. 验证与回归
 
@@ -119,3 +120,4 @@ python scripts/verify_m5.py          # 权限体系验证
 | 向量检索 | SQLite 应用层余弦（小数据量）；生产用 pgvector IVFFlat |
 | Embedding | 本地 bge-small-zh-v1.5（512 维，首次下载约 90MB） |
 | 对话记忆 | checkpointer 存 SQLite，随会话增长，可定期 prune |
+| 权限校验 | 特权接口每次回查 DB 校验主体/角色/改密时间（默认开启），角色变更与改密即时生效；普通接口不承担该查询 |

@@ -168,8 +168,19 @@ def main() -> int:
     ok &= check("delete_session" in actions, "行为日志记录了 delete_session")
 
     # ---------- 9) RAG 核心链路：上传 → 向量化 → 检索 → 删除 ----------
+    # 特权端点会回查数据库校验主体与角色（verify_role_against_db 默认开启），
+    # 因此必须用**真实存在**的 admin 账号签发令牌，不能用假 sub。
+    from app.services.user_service import user_service
+
+    admin_user = next(
+        (u for u in user_service.list_users() if u["username"] == "e2e_admin"), None
+    )
+    if admin_user is None:
+        admin_user = user_service.create_user(
+            "e2e_admin", "Str0ng-Pass", role="admin"
+        )
     admin_auth = {
-        "Authorization": f"Bearer {create_access_token({'sub': 'e2e_admin', 'role': 'admin'})}"
+        "Authorization": f"Bearer {create_access_token({'sub': admin_user['id'], 'role': 'admin'})}"
     }
     doc_text = (
         "六类网线支持 250MHz 带宽，适用于千兆以太网。"
@@ -186,7 +197,7 @@ def main() -> int:
         "文档上传并切片入库",
     )
 
-    resp = client.get("/api/knowledge/list")
+    resp = client.get("/api/knowledge/list", headers=admin_auth)
     filenames = [d["filename"] for d in resp.json().get("documents", [])]
     ok &= check("e2e_weak_current.txt" in filenames, "文档出现在知识库列表")
 

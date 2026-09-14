@@ -2,6 +2,12 @@
 
 不通过 HTTP 暴露 token 端点（避免生产后门），仅在本地终端签发。
 
+**注意**：特权端点默认会回查数据库校验主体与角色
+（`VERIFY_ROLE_AGAINST_DB`，默认开启），因此这里签发的 `--sub` 必须是
+`users` 表中真实存在、且角色一致的账号 id，否则访问 admin 接口会返回 401。
+仅当确实需要「不存在的 sub」的联调令牌时，才在 `.env` 里显式设置
+`VERIFY_ROLE_AGAINST_DB=false`。
+
 用法（在 backend 目录下）：
     python scripts/issue_token.py --role admin --sub dev-admin
     python scripts/issue_token.py --role user  --sub alice --minutes 60

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ConfigProvider, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -11,7 +11,8 @@ import { LoginPage } from './pages/LoginPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminPage } from './pages/AdminPage';
 import { isAuthenticated } from './auth/token';
-import { isAdmin as isCurrentUserAdmin } from './auth/user';
+import { getCurrentUser, CurrentUser } from './auth/user';
+import { refreshCurrentUser } from './api/auth';
 
 // 全局样式
 import './styles/theme.css';
@@ -23,15 +24,36 @@ import './styles/layout.css';
  * - /login、/admin/login 直接渲染（无需登录）
  * - /admin（后台）仅 admin 角色可访问
  * - 其余路径需登录
+ *
+ * 角色判定以**服务端**为权威：本地缓存可被任意编辑，若只看缓存，篡改后
+ * /admin 会渲染出来（接口仍 403，但用户看到了不该看到的界面）。因此进入
+ * /admin 前先等服务端确认角色，未确认时不渲染（代码审查「缺陷 1」）。
  */
 const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
+  const [user, setUser] = useState<CurrentUser | null>(() => getCurrentUser());
+  const [roleChecked, setRoleChecked] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthenticated()) {
+      setRoleChecked(true);
+      return;
+    }
+    void refreshCurrentUser().then(latest => {
+      setUser(latest ?? getCurrentUser());
+      setRoleChecked(true);
+    });
+  }, []);
+
   if (location.pathname === '/login') return <LoginPage />;
   if (location.pathname === '/admin/login') return <AdminLoginPage />;
   if (!isAuthenticated()) return <Navigate to="/login" replace />;
-  if (location.pathname.startsWith('/admin') && !isCurrentUserAdmin()) {
-    return <Navigate to="/" replace />;
-  }
+
+  const needsAdmin = location.pathname.startsWith('/admin');
+  // 仅 /admin 需要等待服务端确认，普通页面不引入首屏白屏
+  if (needsAdmin && !roleChecked) return null;
+  if (needsAdmin && user?.role !== 'admin') return <Navigate to="/" replace />;
+
   return <>{children}</>;
 };
 

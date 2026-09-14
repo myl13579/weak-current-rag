@@ -321,7 +321,7 @@
 | P2-15 关键词分抬高均值 | ✅ | 检索结果标注来源，兜底判定只用向量路分数 |
 | P2-16 `import os` 位置 | ✅ | 提到模块顶部 |
 | P3-1/2/3/4/5/7/9/12/13/14/15 | ✅ | 见各批次 commit message（P3-9 构建产物已重建并加自动新鲜度校验） |
-| P3-6 改密吊销旧 JWT | ⏸ 延后 | 需「每请求回查 DB」或令牌版本号的设计取舍 |
+| P3-6 改密吊销旧 JWT | ✅ | 见 §8（2026-09-14 追加）：随「角色变更即时生效」一并落地 |
 | P3-8 服务端强制 admin 登录 | ⏸ 延后 | 已有前端守卫 + admin 接口独立鉴权，风险低 |
 | P2-14 游标分页 | ⏸ 延后 | 现有 limit 上限 + 前端分页在当前数据量级够用 |
 
@@ -348,3 +348,72 @@
 
 > 说明：`verify_ws.py` 的 3 条断言随 P2-9 协议调整由 `error` 改为 `warn`，属预期的
 > 契约变更，非放宽标准。
+
+---
+
+## 8. 追加：知识库管理权限问题定位与修复（2026-09-14 晚）
+
+### 8.1 现象核实
+
+用户报告「知识库上传入口对普通用户可见/可操作」。截图（`mei`，role=user）显示：
+有「知识库为只读视图」提示、无上传拖拽区、表格无「操作」列 —— **即前端显隐是生效的**。
+
+对运行中的服务以普通用户身份做了 11 项探针，全部被拦：
+
+| 尝试 | 结果 |
+|------|------|
+| 上传 / 删除知识库 | 403 |
+| `/api/admin/users`、`/api/admin/prompts`、提示词写入、跨用户会话 | 403 |
+| 内置默认密钥自签 admin 令牌上传 | 401 |
+| 篡改真实令牌载荷（改 role）后上传 | 401 |
+| 过期令牌 / 无 token 上传 | 401 |
+
+且越权尝试后知识库文档数不变（无副作用）。**「可操作」不成立。**
+
+### 8.2 两处真实缺陷
+
+**缺陷 1：前端把 localStorage 当角色权威来源（造成「可见」）**
+
+- 位置：`frontend/src/auth/user.ts:36` `isAdmin()` → 读 `localStorage['wcr_user'].role`
+- 受影响：`KnowledgePage.tsx:39`（上传/删除入口）、`App.tsx:32`（`/admin` 路由守卫）、
+  `Layout.tsx:32/123`（菜单与 admin 标识）
+- 逻辑：这些判定建立在用户可任意编辑的浏览器存储值上。在 DevTools 把 `wcr_user`
+  改成 `role=admin`，上传区与「管理控制台」就会出现 —— 这是「可见」的唯一可复现路径。
+- 边界：仍**不可操作**（后端校验 JWT 声明，不读 localStorage，返回 403）；
+  且真正的 403 被前端静默丢弃。
+
+**缺陷 2：角色变更最长 30 分钟不生效（真正的权限失效点）**
+
+- 位置：`middleware/auth.py:123` `if settings.should_verify_role_against_db:`
+- 判定：`settings.py` 的 `should_verify_role_against_db` 未显式配置时**等于 `is_production`**；
+  当前 `ENVIRONMENT=development` → **关闭** → 完全不回查数据库。
+- 后果：把管理员在库里降级为 `user` 后，其已签发令牌在有效期内（默认 30 分钟）
+  仍能通过 `require_role("admin")`，**仍可上传/删除知识库**。改密同理不吊销旧令牌。
+
+### 8.3 修复
+
+| 项 | 改动 |
+|----|------|
+| 缺陷 2 | `should_verify_role_against_db` 默认改为 **True**（含开发环境）；`create_access_token` 显式写入 `iat`；`_assert_subject_matches_db` 增加改密时间比对；`users` 新增 `password_changed_at`（双方言 + SQLite 增量迁移） |
+| 缺陷 1 | 新增 `api/auth.refreshCurrentUser()`：页面加载时用服务端 profile 覆盖本地缓存，并广播 `USER_UPDATED_EVENT`；`AuthGate` 进入 `/admin` 前等服务端确认角色；`KnowledgePage` 的角色改为 state，收到 403 时按服务端角色收起入口 |
+| 附带 | `http.ts` 新增 `ForbiddenError`（与 `UnauthorizedError` 同构），使 403 可被识别而非混淆为会话失效 |
+
+### 8.4 修复后验收（全部实测通过）
+
+后端 `verify_review_fixes.py` 189 项断言中新增 3 组、前端 `npm run verify` 64 项中新增 1 组：
+
+| 验收点 | 结果 |
+|--------|------|
+| 普通用户上传/删除、`/api/admin/*` | 403 |
+| 提权后旧令牌（role=user）仍 403；重新签发 admin 令牌 → 200 | 通过 |
+| **★降级后用旧 admin 令牌上传 → 立即 401** | 通过（修复前会继续放行） |
+| 不存在 sub 的 admin 令牌 → 401 | 通过 |
+| **★改密后旧令牌 → 立即 401**；新密码登录后新令牌可用 | 通过 |
+| 篡改 localStorage 后上传仍 403；服务端角色覆盖缓存后 `isAdmin()` 归假 | 通过 |
+| 非 401 错误（如 500）不误清登录态 | 通过 |
+| 回归：`verify_security` / `verify_m5` / `verify_ws` / `verify_migration` / `e2e_smoke` | 全部通过 |
+
+**顺带修复的既有缺陷**：`e2e_smoke.py` 的「文档出现在知识库列表」断言缺少 Authorization 头
+（`/api/knowledge/list` 需登录，一直返回 401）—— 该断言在此次运行前即为失败状态，与本次改动无关。
+
+**未做（建议后续）**：403 越权拒绝目前不进行为日志，`behavior_service` 中查不到越权尝试。

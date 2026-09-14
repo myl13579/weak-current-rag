@@ -34,6 +34,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 from app.config.settings import settings  # noqa: E402
+from app.services.storage import db as _db  # noqa: E402
 from app.services.user_service import user_service  # noqa: E402
 
 _PASS = 0
@@ -1147,6 +1148,141 @@ def test_p3_15_dead_code_removed() -> None:
 
 
 # ======================================================================
+# 权限即时生效（缺陷 1 / 缺陷 2 修复的验收）
+# ======================================================================
+
+
+def _set_role(user_id: str, role: str) -> None:
+    """直接改库里的角色，模拟管理员被降级/提权。"""
+    from sqlalchemy import text as _text
+
+    session = _db.get_session()
+    try:
+        session.execute(
+            _text("UPDATE users SET role = :r WHERE id = :i"), {"r": role, "i": user_id}
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def _upload_as(client: TestClient, token: str):
+    return client.post(
+        "/api/knowledge/upload",
+        files={"file": ("perm.md", b"# t\n\n" + b"x" * 60, "text/markdown")},
+        data={"strategy": "paragraph"},
+        headers=_headers(token),
+    )
+
+
+def test_defect2_role_change_takes_effect_immediately(client: TestClient) -> None:
+    print("\n--- 缺陷 2：角色变更即时生效（回查 DB）---")
+
+    from app.config.settings import Settings
+    from app.middleware.auth import create_access_token
+
+    check(
+        Settings().should_verify_role_against_db is True,
+        "默认回查 DB 校验角色（原实现按 is_production 决定，开发环境等于不校验）",
+    )
+    check(
+        Settings(environment="production").should_verify_role_against_db is True,
+        "生产环境同样开启",
+    )
+
+    user = _register(client, "olive_perm")
+    uid = user["user"]["id"]
+    user_token = user["token"]
+
+    r = _upload_as(client, user_token)
+    check(r.status_code == 403, f"普通用户上传 → 403（实际 {r.status_code}）")
+
+    # 提权后：旧令牌（role=user）仍被角色闸门拦住
+    _set_role(uid, "admin")
+    r = _upload_as(client, user_token)
+    check(
+        r.status_code == 403,
+        f"提权后旧令牌仍是 user 声明 → 403（实际 {r.status_code}）",
+    )
+
+    # 重新签发 admin 令牌 → 放行
+    admin_token = create_access_token({"sub": uid, "role": "admin"})
+    r = _upload_as(client, admin_token)
+    check(r.status_code == 200, f"admin 令牌上传 → 200（实际 {r.status_code}）")
+    client.delete("/api/knowledge/delete?filename=perm.md", headers=_headers(admin_token))
+
+    # 关键：**降级后旧令牌必须立即失效**（修复前在开发环境会继续通过）
+    _set_role(uid, "user")
+    r = _upload_as(client, admin_token)
+    check(
+        r.status_code == 401,
+        f"降级后旧 admin 令牌立即 401（实际 {r.status_code}，修复前会继续放行）",
+    )
+    r = client.get("/api/admin/users", headers=_headers(admin_token))
+    check(r.status_code == 401, f"降级后访问管理端 → 401（实际 {r.status_code}）")
+
+    # 角色改回并把子账号清干净，避免影响后续用例
+    _set_role(uid, "user")
+
+
+def test_defect2_unknown_subject_rejected(client: TestClient) -> None:
+    print("\n--- 缺陷 2：不存在的 sub 不能凭令牌取得特权 ---")
+
+    from app.middleware.auth import create_access_token
+
+    ghost = create_access_token({"sub": "no-such-user-id", "role": "admin"})
+    r = _upload_as(client, ghost)
+    check(r.status_code == 401, f"伪造 admin 令牌（sub 不存在）上传 → 401（实际 {r.status_code}）")
+    r = client.get("/api/admin/users", headers=_headers(ghost))
+    check(r.status_code == 401, f"伪造 admin 令牌访问管理端 → 401（实际 {r.status_code}）")
+
+
+def test_defect2_password_change_revokes_token(client: TestClient) -> None:
+    print("\n--- 缺陷 2 附带：改密后旧令牌立即失效 ---")
+
+    import time
+
+    from app.middleware.auth import create_access_token
+
+    admin = user_service.create_user("admin_pwd", "Str0ng-Pass", role="admin")
+    token = create_access_token({"sub": admin["id"], "role": "admin"})
+    auth = _headers(token)
+
+    check(
+        client.get("/api/admin/users", headers=auth).status_code == 200,
+        "改密前：admin 令牌可用",
+    )
+
+    # 库内改密时间只到秒，故等过一秒再改，保证令牌 iat 严格早于改密时间
+    time.sleep(1.1)
+    r = client.put("/api/user/profile", json={"password": "New-Str0ng-Pass"}, headers=auth)
+    check(r.status_code == 200, f"改密成功（实际 {r.status_code}）")
+
+    r = client.get("/api/admin/users", headers=auth)
+    check(
+        r.status_code == 401,
+        f"改密后旧令牌立即 401（实际 {r.status_code}，修复前可继续用满 30 分钟）",
+    )
+    r = client.post(
+        "/api/auth/login",
+        json={"username": "admin_pwd", "password": "New-Str0ng-Pass"},
+    )
+    check(r.status_code == 200, "新密码可正常登录")
+    new_token = r.json()["token"]
+    check(
+        client.get("/api/admin/users", headers=_headers(new_token)).status_code == 200,
+        "重新登录后的新令牌可用（未误伤）",
+    )
+
+    # 令牌不带 iat 的遗留情况：跳过新鲜度比较，不应导致全站 401
+    legacy = create_access_token({"sub": admin["id"], "role": "admin"})
+    from jose import jwt as _jwt
+
+    legacy_payload = _jwt.get_unverified_claims(legacy)
+    check("iat" in legacy_payload, "新签发令牌带 iat（python-jose 不会自动添加，需显式写入）")
+
+
+# ======================================================================
 # 相邻功能回归：认证 / 资料 / 权限
 # ======================================================================
 
@@ -1235,6 +1371,9 @@ def main() -> int:
         test_p3_5_message_shape(client)
         test_p3_14_cors_from_settings()
         test_p3_15_dead_code_removed()
+        test_defect2_role_change_takes_effect_immediately(client)
+        test_defect2_unknown_subject_rejected(client)
+        test_defect2_password_change_revokes_token(client)
         test_regression_auth_and_profile(client)
         test_regression_admin_guard(client)
 

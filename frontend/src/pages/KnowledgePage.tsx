@@ -5,6 +5,8 @@ import {
 } from 'antd';
 import { DeleteOutlined, InboxOutlined, FileTextOutlined, SettingOutlined } from '@ant-design/icons';
 import { uploadDocument, listDocuments, deleteDocument } from '../api/client';
+import { refreshCurrentUser } from '../api/auth';
+import { ForbiddenError } from '../api/http';
 import { isAdmin } from '../auth/user';
 
 const { Dragger } = Upload;
@@ -36,7 +38,16 @@ export const KnowledgePage: React.FC = () => {
   // 权限边界：上传/删除属管理端能力，普通用户仅可查看知识库列表（只读）。
   // 后端 /api/knowledge/upload 与 /delete 已由 require_role("admin") 强制校验，
   // 此处仅在 UI 层收起管理操作，避免普通用户看到会 403 的按钮。
-  const canManage = isAdmin();
+  //
+  // 角色以**服务端**为准：本地缓存可被任意编辑，若只读缓存，篡改后界面会显示
+  // 不该显示的上传入口（代码审查「缺陷 1」）。故挂载时同步一次，并在收到 403
+  // 时立即按服务端角色收起入口。
+  const [canManage, setCanManage] = useState(isAdmin());
+
+  const syncRoleFromServer = async () => {
+    await refreshCurrentUser();
+    setCanManage(isAdmin());
+  };
 
   // Token 分块配置
   const [showTokenModal, setShowTokenModal] = useState(false);
@@ -53,7 +64,8 @@ export const KnowledgePage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadDocs();
+    void loadDocs();
+    void syncRoleFromServer();
   }, []);
 
   // 策略切换：fixed_token 时弹出配置窗
@@ -84,9 +96,14 @@ export const KnowledgePage: React.FC = () => {
       message.success(`✅ 上传成功！${file.name} → ${result.chunks} 个文档块`);
       loadDocs();
     } catch (err) {
-      message.error(
-        `❌ 上传失败：${err instanceof Error ? err.message : file.name}`,
-      );
+      if (err instanceof ForbiddenError) {
+        message.error('权限不足：知识库的上传与删除仅限管理员');
+        void syncRoleFromServer(); // 按服务端角色收起管理入口
+      } else {
+        message.error(
+          `❌ 上传失败：${err instanceof Error ? err.message : file.name}`,
+        );
+      }
     } finally {
       setUploading(false);
       setUploadFileName('');
@@ -100,7 +117,12 @@ export const KnowledgePage: React.FC = () => {
       message.success(`已删除: ${filename}`);
       loadDocs();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '删除失败');
+      if (err instanceof ForbiddenError) {
+        message.error('权限不足：知识库的上传与删除仅限管理员');
+        void syncRoleFromServer();
+      } else {
+        message.error(err instanceof Error ? err.message : '删除失败');
+      }
     }
   };
 

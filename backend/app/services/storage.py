@@ -46,6 +46,27 @@ def to_iso(value) -> str:
 
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
+
+def epoch_from_db_time(value) -> float | None:
+    """把数据库时间字段转为 UTC 秒，无法解析时返回 None。
+
+    用于把「最近改密时间」与 JWT 的 `iat` 做先后比较（见 `middleware/auth.py`）。
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    try:
+        dt = datetime.fromisoformat(str(value).replace(" ", "T"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
 # 幂等迁移中可忽略的失败：SQLite 不支持 `ADD COLUMN IF NOT EXISTS`，
 # 列已存在属预期路径
 _IGNORABLE_MIGRATION_ERRORS = ("duplicate column name", "already exists")
@@ -96,10 +117,13 @@ _SQLITE_STATEMENTS = [
         role TEXT NOT NULL DEFAULT 'user',
         nickname TEXT,
         avatar_key TEXT,
+        password_changed_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users (username)",
+    # 增量迁移：改密时间用于让改密前的旧令牌立即失效（代码审查缺陷 2 附带）
+    "ALTER TABLE users ADD COLUMN password_changed_at TIMESTAMP",
     """
     CREATE TABLE IF NOT EXISTS system_prompts (
         key TEXT PRIMARY KEY,
@@ -173,10 +197,12 @@ _POSTGRES_STATEMENTS = [
         role VARCHAR(16) NOT NULL DEFAULT 'user',
         nickname VARCHAR(64),
         avatar_key VARCHAR(255),
+        password_changed_at TIMESTAMPTZ,
         created_at TIMESTAMP DEFAULT NOW()
     )
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users (username)",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ",
     """
     CREATE TABLE IF NOT EXISTS system_prompts (
         key VARCHAR(64) PRIMARY KEY,

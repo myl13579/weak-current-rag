@@ -56,8 +56,12 @@ class UserService:
             try:
                 session.execute(
                     text("""
-                        INSERT INTO users (id, username, password_hash, role, nickname)
-                        VALUES (:id, :username, :ph, :role, :nickname)
+                        INSERT INTO users
+                            (id, username, password_hash, role, nickname,
+                             password_changed_at)
+                        VALUES
+                            (:id, :username, :ph, :role, :nickname,
+                             CURRENT_TIMESTAMP)
                     """),
                     {
                         "id": user_id,
@@ -104,6 +108,31 @@ class UserService:
             return None
         return self._to_public(row)
 
+    def get_auth_state(self, user_id: str) -> dict | None:
+        """鉴权用状态：主体是否存在、当前角色、最近改密时间。
+
+        刻意不复用 `_to_public()`：`password_changed_at` 不应对外暴露
+        （等于告诉别人何时改的密码），且 `_to_public()` 的字段集属于接口契约、
+        会随 DTO 演进，不适合承载鉴权内部字段。
+        """
+        session = db.get_session()
+        try:
+            row = session.execute(
+                text("SELECT id, role, password_changed_at FROM users WHERE id = :i"),
+                {"i": user_id},
+            ).first()
+        finally:
+            session.close()
+
+        if row is None:
+            return None
+        m = row._mapping
+        return {
+            "id": m["id"],
+            "role": m["role"],
+            "password_changed_at": m["password_changed_at"],
+        }
+
     def get_by_id(self, user_id: str) -> dict | None:
         session = db.get_session()
         try:
@@ -139,6 +168,9 @@ class UserService:
                 raise ValueError(f"密码至少 {PASSWORD_MIN_LEN} 个字符")
             fields.append("password_hash = :ph")
             params["ph"] = hash_password(password)
+            # 记录改密时间：使改密前签发的令牌立即失效（见 middleware/auth.py），
+            # 否则旧令牌在有效期内（默认 30 分钟）仍可用，泄露场景无法止损
+            fields.append("password_changed_at = CURRENT_TIMESTAMP")
 
         if not fields:
             return self.get_by_id(user_id) or {}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Layout as AntLayout, Menu, Button, Drawer, Dropdown, Avatar, Space } from 'antd';
 import {
   MessageOutlined, DatabaseOutlined, HistoryOutlined,
@@ -7,7 +7,7 @@ import {
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { isAdmin as isCurrentUserAdmin, getCurrentUser } from '../auth/user';
-import { logout } from '../api/auth';
+import { logout, USER_UPDATED_EVENT } from '../api/auth';
 import { useAvatarUrl } from '../hooks/useAvatarUrl';
 import { ProfileModal } from './ProfileModal';
 
@@ -22,6 +22,15 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   // 可通过 onUpdated 触发重读，顶栏昵称/头像才会即时刷新（P1-5）
   const [user, setUser] = useState(() => getCurrentUser());
   const avatarUrl = useAvatarUrl(user?.avatar_key);
+
+  // 角色以服务端为权威：localStorage 可被任意编辑，而菜单/路由/知识库管理入口
+  // 的显隐都读它。AuthGate 挂载时已用服务端资料覆盖缓存，这里只需在该缓存被
+  // 刷新后同步顶栏，无需再发一次请求（代码审查缺陷 1）
+  useEffect(() => {
+    const sync = () => setUser(getCurrentUser());
+    window.addEventListener(USER_UPDATED_EVENT, sync);
+    return () => window.removeEventListener(USER_UPDATED_EVENT, sync);
+  }, []);
 
   const menuItems = useMemo(() => {
     const base = [

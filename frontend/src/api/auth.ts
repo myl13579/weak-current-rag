@@ -4,7 +4,7 @@
  * 鉴权头、解包与 401 处理统一由 `api/http.ts` 提供，业务组件不直接接触 token。
  */
 import { clearToken, setToken } from '../auth/token';
-import { clearCurrentUser } from '../auth/user';
+import { clearCurrentUser, setCurrentUser } from '../auth/user';
 import type { Reference } from '../types';
 import { BASE, authHeaders, ensureOk, unwrap } from './http';
 
@@ -83,6 +83,45 @@ export async function register(
 export function logout(): void {
   clearToken();
   clearCurrentUser();
+}
+
+/**
+ * 本地用户缓存被服务端资料刷新后广播的事件。
+ *
+ * 让顶栏等组件在角色/昵称被权威值覆盖后同步更新，而无需各自再发一次
+ * `/api/user/profile` 请求（页面加载只做一次校验）。
+ */
+export const USER_UPDATED_EVENT = 'wcr:user-updated';
+
+/**
+ * 用**服务端**资料覆盖本地用户缓存，返回最新用户（未登录或失败时返回 null）。
+ *
+ * 角色必须由服务端权威给出：本地缓存（localStorage）可被用户任意编辑，
+ * 而所有前端权限显隐（知识库上传/删除入口、管理控制台菜单与路由）都读它。
+ * 篡改缓存后界面会显示管理入口，虽然服务端仍会 403，但用户会看到不该看到的
+ * 功能（代码审查「缺陷 1」）。故页面加载时以服务端值覆盖缓存。
+ */
+export async function refreshCurrentUser(): Promise<AuthUser | null> {
+  let profile: AuthUser;
+  try {
+    profile = await getProfile();
+  } catch {
+    // 401 已由 http 层统一登出；其他错误保留现有缓存，不误清登录态
+    return null;
+  }
+
+  setCurrentUser({
+    id: profile.id,
+    username: profile.username,
+    role: profile.role,
+    nickname: profile.nickname,
+    avatar_key: profile.avatar_key,
+  });
+  // 广播放在 try 之外：通知失败不应把「刷新成功」变成 null
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(USER_UPDATED_EVENT));
+  }
+  return profile;
 }
 
 export async function getProfile(): Promise<AuthUser> {

@@ -21,6 +21,17 @@ export class UnauthorizedError extends Error {
   }
 }
 
+/**
+ * 权限不足（403）。单独成类型是为了让调用方能把「界面按本地缓存的角色显示了
+ * 管理入口，但服务端不认」这种情况识别出来并收起入口，而不是只弹一句错误。
+ */
+export class ForbiddenError extends Error {
+  constructor(message = '权限不足') {
+    super(message);
+    this.name = 'ForbiddenError';
+  }
+}
+
 export function authHeaders(): Record<string, string> {
   const token = getToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -51,6 +62,10 @@ export async function ensureOk(
   if (resp.status === 401 && !options?.credentialsCheck) {
     handleUnauthorized();
     throw new UnauthorizedError();
+  }
+
+  if (resp.status === 403) {
+    throw new ForbiddenError();
   }
 
   let detail = `请求失败 (${resp.status})`;

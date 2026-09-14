@@ -93,16 +93,35 @@ def main() -> int:
     )
 
     # ---------- C3：集中式角色授权 ----------
-    admin_only = require_role("admin")
-    ok &= check(
-        admin_only(payload={"role": "admin", "sub": "a"}).get("role") == "admin",
-        "C3 admin 角色 → 放行",
-    )
+    # 本脚本刻意不依赖数据库，故临时关闭「回查 DB 校验角色」，只验证纯角色闸门；
+    # 回查 DB 后的端到端行为（含角色变更即时生效）由 verify_review_fixes.py 覆盖。
+    from app.config.settings import settings  # noqa: E402
+
+    original_verify = settings.verify_role_against_db
+    settings.verify_role_against_db = False
     try:
-        admin_only(payload={"role": "user", "sub": "u"})
-        ok &= check(False, "C3 user 角色访问 admin 接口 → 403")
-    except HTTPException as e:
-        ok &= check(e.status_code == 403, "C3 user 角色访问 admin 接口 → 403")
+        admin_only = require_role("admin")
+        ok &= check(
+            admin_only(payload={"role": "admin", "sub": "a"}).get("role") == "admin",
+            "C3 admin 角色 → 放行",
+        )
+        try:
+            admin_only(payload={"role": "user", "sub": "u"})
+            ok &= check(False, "C3 user 角色访问 admin 接口 → 403")
+        except HTTPException as e:
+            ok &= check(e.status_code == 403, "C3 user 角色访问 admin 接口 → 403")
+    finally:
+        settings.verify_role_against_db = original_verify
+
+    for env in ("development", "production"):
+        ok &= check(
+            Settings(environment=env).should_verify_role_against_db is True,
+            f"C3 {env} 环境默认回查 DB 校验角色（角色变更即时生效）",
+        )
+    ok &= check(
+        Settings(verify_role_against_db=False).should_verify_role_against_db is False,
+        "C3 可显式关闭（仅用于签发不存在 sub 的联调令牌）",
+    )
 
     # ---------- H2：上传文件名路径遍历防护 ----------
     from app.api.knowledge import ALLOWED_EXTENSIONS, _sanitize_filename  # noqa: E402

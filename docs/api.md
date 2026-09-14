@@ -12,6 +12,10 @@ Authorization: Bearer <token>
 
 - token 由 `/api/auth/login` 或 `/api/auth/register` 返回，有效期默认 30 分钟（`ACCESS_TOKEN_EXPIRE_MINUTES`）。
 - 角色字段 `role` 写入 JWT：`admin`（管理员）｜ `user`（普通用户）。
+- **特权接口会回查数据库校验主体与角色**（`VERIFY_ROLE_AGAINST_DB`，默认开启）：
+  角色被变更（降级/提权）后，**旧令牌立即失效**并返回 401，而不是等令牌自然过期；
+  改密同理（`password_changed_at` 晚于令牌 `iat` 即拒绝）。仅当需要签发「不存在的
+  sub」的联调令牌时才显式设为 `false`。
 - WebSocket 认证不走 header，而是连接后首帧 `auth` 消息（见 `docs/ws-protocol.md`）。
 
 ## 2. 端点总览
@@ -205,7 +209,7 @@ Authorization: Bearer <token>
 | 状态码 | 含义 |
 |--------|------|
 | 400 | 业务校验失败（非法文件类型、弱密码、重复用户名、块重叠 ≥ 块大小、提示词模板非法等） |
-| 401 | 未认证 / token 无效或过期 |
+| 401 | 未认证 / token 无效或过期 / **角色已被变更或凭据已更新（需重新登录）** |
 | 403 | 权限不足（如普通用户访问 admin 接口） |
 | 404 | 资源不存在（会话、文档、用户、提示词 key、头像未设置） |
 | 409 | 会话 id 已被他人占用（`POST /api/sessions`） |

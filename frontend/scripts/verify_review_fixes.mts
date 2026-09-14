@@ -79,6 +79,8 @@ interface FakeWindow {
   assigned?: string;
   /** setTimeout 被调用的次数（只记录不触发，让"是否安排重连"可断言） */
   timers: Array<() => void>;
+  /** 派发过的事件名（用于断言 USER_UPDATED_EVENT 广播） */
+  events: string[];
 }
 
 function installWindowShim(pathname = '/'): FakeWindow {
@@ -92,6 +94,7 @@ function installWindowShim(pathname = '/'): FakeWindow {
       },
     },
     timers: [],
+    events: [],
   };
   (globalThis as Record<string, unknown>).window = {
     location: w.location,
@@ -102,6 +105,12 @@ function installWindowShim(pathname = '/'): FakeWindow {
       return w.timers.length;
     },
     clearTimeout: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: (event: { type?: string }) => {
+      w.events.push(String(event?.type ?? ''));
+      return true;
+    },
   };
   return w;
 }
@@ -180,22 +189,39 @@ async function testP1_6_http_401(): Promise<void> {
   );
   check(localStorage.getItem('wcr_token') === 'keep-me', 'credentialsCheck:401 → 保留登录态');
 
-  // 403/404 仍走普通错误分支，且携带后端 detail
+  // 403/404 仍走普通错误分支
   const w2 = installWindowShim('/');
   installStorageShim('token');
   installFetchShim(() => jsonResponse({ detail: 'Insufficient privileges' }, 403));
-  let forbidden: unknown = null;
+  let forbiddenErr: unknown = null;
   try {
     await http.unwrap(await fetch('/api/admin/users'));
   } catch (e) {
-    forbidden = e;
+    forbiddenErr = e;
   }
+  // 403 现为 ForbiddenError：给中文可读提示，不再透传英文 detail，
+  // 便于调用方识别「界面按本地角色显示了管理入口，服务端不认」并收起入口
   check(
-    forbidden instanceof Error && (forbidden as Error).message === 'Insufficient privileges',
-    '403 → 普通 Error 且取用后端 detail',
+    forbiddenErr instanceof http.ForbiddenError &&
+      (forbiddenErr as Error).message === '权限不足',
+    '403 → ForbiddenError（可读中文提示）',
   );
   check(localStorage.getItem('wcr_token') === 'token', '403 不清除登录态');
   check(assignedUrl(w2) === undefined, '403 不触发跳转');
+
+  installWindowShim('/');
+  installStorageShim('token');
+  installFetchShim(() => jsonResponse({ detail: '会话不存在' }, 404));
+  let missing: unknown = null;
+  try {
+    await http.unwrap(await fetch('/api/sessions/x'));
+  } catch (e) {
+    missing = e;
+  }
+  check(
+    missing instanceof Error && (missing as Error).message === '会话不存在',
+    '404 → 普通 Error 且取用后端 detail',
+  );
 }
 
 async function testP1_6_ws_4401(): Promise<void> {
@@ -301,7 +327,73 @@ async function testP2_9_warn_frame(): Promise<void> {
   socket.close();
 }
 
-/** 回归：登出必须同时清理 token 与本地用户信息，避免半登录态残留 */
+/** 缺陷 1：403 需与 401 区分，且角色必须以服务端为准覆盖可被篡改的本地缓存 */
+async function test_defect1_role_authority(): Promise<void> {
+  console.log('\n--- 缺陷 1：角色以服务端为权威 + 403 区分 ---');
+
+  const w = installWindowShim('/');
+  installStorageShim('valid-token');
+  const http = await import('../src/api/http');
+  const authApi = await import('../src/api/auth');
+  const user = await import('../src/auth/user');
+
+  // 403：抛 ForbiddenError，且不得清除登录态（不是会话失效）
+  installFetchShim(() => jsonResponse({ detail: 'Insufficient privileges' }, 403));
+  let forbidden: unknown = null;
+  try {
+    await http.unwrap(await fetch('/api/knowledge/upload'));
+  } catch (e) {
+    forbidden = e;
+  }
+  check(forbidden instanceof http.ForbiddenError, '403 → 抛 ForbiddenError');
+  check(
+    !(forbidden instanceof http.UnauthorizedError),
+    '403 不等于 401（不触发登出与跳转）',
+  );
+  check(localStorage.getItem('wcr_token') === 'valid-token', '403 清除登录态？否（保留）');
+  check(w.assigned === undefined, '403 不跳转登录页');
+
+  // 篡改本地缓存，冒充管理员
+  localStorage.setItem(
+    'wcr_user',
+    JSON.stringify({ id: 'u1', username: 'mei', role: 'admin' }),
+  );
+  check(user.isAdmin() === true, '复现前提：篡改 localStorage 后 isAdmin() 为真（界面会显示上传入口）');
+
+  // 服务端返回真实角色为 user → refreshCurrentUser 覆盖缓存
+  installFetchShim(() =>
+    jsonResponse({
+      id: 'u1',
+      username: 'mei',
+      role: 'user',
+      nickname: 'mei',
+      avatar_key: null,
+    }),
+  );
+  const latest = await authApi.refreshCurrentUser();
+  check(latest?.role === 'user', 'refreshCurrentUser 取回服务端角色');
+  check(
+    JSON.parse(localStorage.getItem('wcr_user') ?? '{}').role === 'user',
+    '服务端角色覆盖了被篡改的缓存（篡改只能短暂生效）',
+  );
+  check(user.isAdmin() === false, '覆盖后 isAdmin() 为假（上传入口随之收起）');
+  check(
+    w.events.filter(e => e === authApi.USER_UPDATED_EVENT).length === 1,
+    '广播 USER_UPDATED_EVENT 通知顶栏同步（无需各自再发请求）',
+  );
+
+  // 服务端故障时不得误清登录态
+  installStorageShim('valid-token');
+  localStorage.setItem('wcr_user', JSON.stringify({ id: 'u1', username: 'mei', role: 'admin' }));
+  installFetchShim(() => jsonResponse({ detail: 'boom' }, 500));
+  const failed = await authApi.refreshCurrentUser();
+  check(failed === null, '服务端错误时返回 null');
+  check(
+    localStorage.getItem('wcr_token') === 'valid-token' &&
+      JSON.parse(localStorage.getItem('wcr_user') ?? '{}').role === 'admin',
+    '非 401 错误不误清登录态与缓存',
+  );
+}
 /** P0-4 头像前端：带鉴权拉取 Blob，未设置头像时回退默认头像 */
 async function testP0_4_avatar_client(): Promise<void> {
   console.log('\n--- P0-4 前端头像拉取 ---');
@@ -538,6 +630,7 @@ async function main(): Promise<void> {
   await testP1_6_http_401();
   await testP1_6_ws_4401();
   await testP2_9_warn_frame();
+  await test_defect1_role_authority();
   await testP0_4_avatar_client();
   await testP1_4_logout_clears_session();
   await testRegressionAuthApi();

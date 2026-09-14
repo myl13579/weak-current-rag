@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
 
-    # S6：令牌主体与角色是否回查数据库（None = 生产环境默认开启）
+    # S6：令牌主体与角色是否回查数据库（None = 默认开启，含开发环境）
     verify_role_against_db: bool | None = None
 
     # 限流（H4）：内存滑动窗口，登录用户/IP 双维度
@@ -96,10 +96,20 @@ class Settings(BaseSettings):
 
     @property
     def should_verify_role_against_db(self) -> bool:
-        """未显式配置时：生产开启、开发关闭（避免阻塞本地联调与脚本签发的测试令牌）。"""
+        """特权端点是否回查数据库校验主体与角色，**默认开启（含开发环境）**。
+
+        只凭令牌里的 `role` 声明授权时，角色变更在令牌有效期内（默认 30 分钟）
+        不生效：被降级的管理员仍能通过 `require_role("admin")` 上传/删除知识库，
+        改密也不会吊销旧令牌。原实现按 `is_production` 决定，等价于「开发环境
+        完全不校验」，使该缺陷在本地/演示部署下必然存在。
+
+        代价是每个特权请求多一次 `users` 主键查询（SQLite/PG 均可忽略）。
+        仅当需要签发「不存在的 sub」的联调令牌时，才显式设
+        `VERIFY_ROLE_AGAINST_DB=false` 关闭。
+        """
         if self.verify_role_against_db is not None:
             return self.verify_role_against_db
-        return self.is_production
+        return True
 
     @property
     def sqlalchemy_url(self) -> str:
