@@ -397,6 +397,78 @@ async function test_defect_display_and_admin_route(): Promise<void> {
   );
 }
 
+/**
+ * 会话隔离：管理员端与用户端（任意两个账号）不得共享同一对话。
+ *
+ * store 是模块级内存，登出/登录都是 SPA 内跳转（不刷新页面），
+ * 不在身份切换时清空就会出现「下一个账号看到上一个账号的对话」。
+ */
+async function test_session_isolation_between_accounts(): Promise<void> {
+  console.log('\n--- 会话隔离：不同账号不共享对话 ---');
+
+  installWindowShim('/');
+  installStorageShim();
+  const { useChatStore } = await import('../src/store/chatStore');
+  const { setCurrentUser, clearCurrentUser } = await import('../src/auth/user');
+
+  const store = () => useChatStore.getState();
+  const fresh = () => {
+    useChatStore.setState({
+      sessions: [],
+      activeSessionId: null,
+      loading: false,
+      role: 'user',
+      ownerUserId: null,
+    });
+  };
+
+  // —— 复现路径：账号 A 登录并对话 ——
+  fresh();
+  setCurrentUser({ id: 'u-admin', username: 'admin', role: 'admin' });
+  const sidA = store().ensureActiveSession();
+  store().addUserMessage('安防监控的施工工艺流程是怎样的？');
+  check(store().sessions.length === 1, '账号 A 建立了一个会话');
+  check(
+    store().sessions[0].messages.some(m => m.content.includes('安防监控')),
+    '账号 A 的消息已进入会话',
+  );
+
+  // —— 切到账号 B（用户端）：必须看不到 A 的对话 ——
+  setCurrentUser({ id: 'u-mei', username: 'mei', role: 'user' });
+  check(store().sessions.length === 0, '切到账号 B 后会话列表为空（修复前可见 A 的对话）');
+  check(store().activeSessionId === null, '切到账号 B 后无活跃会话');
+  check(store().ownerUserId === 'u-mei', '会话状态已归属账号 B');
+
+  // —— session_id 不复用：B 拿到新 id，避免保存时撞他人会话（后端 409）——
+  const sidB = store().ensureActiveSession();
+  check(sidB !== sidA, `账号 B 使用新的 session_id（${sidB} ≠ ${sidA}）`);
+  store().addUserMessage('B 的问题');
+  check(
+    store().sessions.length === 1 && store().sessions[0].messages.length === 1,
+    '账号 B 在自己独立的会话里对话',
+  );
+
+  // —— 幂等：同一账号重复绑定不得清空（否则改昵称会把对话清掉）——
+  store().setRole('admin');
+  setCurrentUser({ id: 'u-mei', username: 'mei', role: 'user', nickname: 'may' });
+  check(
+    store().sessions.length === 1 && store().role === 'admin',
+    '同一账号重复绑定（如资料刷新/改昵称）不清空会话与角色选择',
+  );
+
+  // —— 登出同样清空（登出是 SPA 跳转，不刷新页面）——
+  clearCurrentUser();
+  check(store().sessions.length === 0, '登出后会话状态已清空');
+  check(store().ownerUserId === null, '登出后归属回到空');
+
+  // —— 切回账号 A 也不应看到 B 的对话（双向隔离）——
+  setCurrentUser({ id: 'u-admin', username: 'admin', role: 'admin' });
+  check(store().sessions.length === 0, '切回账号 A 也看不到账号 B 的对话（双向隔离）');
+
+  // 复位，避免影响后续用例
+  fresh();
+}
+
 /** 403 需与 401 区分，且角色必须以服务端为准覆盖可被篡改的本地缓存 */
 async function test_defect1_role_authority(): Promise<void> {
   console.log('\n--- 缺陷 1：角色以服务端为权威 + 403 区分 ---');
@@ -702,6 +774,7 @@ async function main(): Promise<void> {
   await testP2_9_warn_frame();
   await test_defect1_role_authority();
   await test_defect_display_and_admin_route();
+  await test_session_isolation_between_accounts();
   await testP0_4_avatar_client();
   await testP1_4_logout_clears_session();
   await testRegressionAuthApi();

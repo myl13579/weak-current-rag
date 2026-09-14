@@ -5,6 +5,8 @@
  * （`require_role("admin")`），前端守卫不可作为安全依据。
  */
 
+import { useChatStore } from '../store/chatStore';
+
 const USER_KEY = 'wcr_user';
 
 export interface CurrentUser {
@@ -18,6 +20,9 @@ export interface CurrentUser {
 
 export function setCurrentUser(user: CurrentUser): void {
   localStorage.setItem(USER_KEY, JSON.stringify(user));
+  // 身份是会话状态的归属边界：登录/注册/资料刷新都会走这里，
+  // 在此统一把会话 store 绑到当前账号（幂等，同账号不清空）
+  useChatStore.getState().bindUser(user.id);
 }
 
 export function getCurrentUser(): CurrentUser | null {
@@ -31,6 +36,9 @@ export function getCurrentUser(): CurrentUser | null {
 
 export function clearCurrentUser(): void {
   localStorage.removeItem(USER_KEY);
+  // 登出同为 SPA 内跳转（不刷新页面），必须清空内存中的会话状态，
+  // 否则下一个登录的账号会看到上一个账号的对话
+  useChatStore.getState().bindUser(null);
 }
 
 export function isAdmin(): boolean {

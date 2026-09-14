@@ -14,6 +14,20 @@ interface ChatStore {
   activeSessionId: string | null;
   loading: boolean;
   role: UserRole;
+  /**
+   * 当前会话状态归属的账号 id（仅内存，不持久化）。
+   *
+   * zustand store 是**模块级内存**，登出/登录都是 SPA 内跳转（不刷新页面），
+   * 若不在身份切换时清空，下一个登录的账号会直接看到上一个账号的对话，
+   * 且会复用其 session_id（后端按 user_id 校验归属，保存会 409）。
+   */
+  ownerUserId: string | null;
+
+  /**
+   * 绑定当前账号；账号 id 变化时清空会话状态。
+   * 幂等：同一账号重复调用不做任何重置（否则改昵称等操作会把对话清掉）。
+   */
+  bindUser: (userId: string | null) => void;
 
   // 会话管理
   createSession: () => string;
@@ -46,6 +60,22 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   activeSessionId: null,
   loading: false,
   role: 'user',
+  ownerUserId: null,
+
+  bindUser: (userId: string | null) => {
+    set(state => {
+      if (state.ownerUserId === userId) return {};
+      // 切换账号：清空全部会话状态（含 role 选择），保证管理员端与用户端
+      // 各自从空白会话开始，互不可见、session_id 也不复用
+      return {
+        ownerUserId: userId,
+        sessions: [],
+        activeSessionId: null,
+        loading: false,
+        role: 'user',
+      };
+    });
+  },
 
   createSession: () => {
     const id = generateId();
